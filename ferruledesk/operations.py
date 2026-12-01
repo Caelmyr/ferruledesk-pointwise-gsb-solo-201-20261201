@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import calibration, camera, clock_scan, colour, colour_change, cover, defects, edge_breaks, ferrule, optical_quality, quality, registration, render, repeat_visit, ring_landmarks, scale, texture, wipe_spots
+from . import calibration, camera, clock_scan, colour, colour_change, cover, defects, edge_breaks, ferrule, optical_quality, paired_profile, quality, registration, render, repeat_visit, ring_landmarks, scale, texture, wipe_spots
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -105,6 +105,10 @@ TOOLS = OrderedDict([
         wipe_spots.wipe_particle_replay, {'minimum_common': .9, 'particle_contrast': .08}, 'uncertain', 'linear light')),
     ('pair-support', Operation('Matched pair support ledger', 'Before and after', 2, 2, 'none',
         wipe_spots.paired_support, {}, 'gaps', 'detector sites')),
+    ('paired-profile', Operation('Paired tape line profile', 'Before and after', 2, 2, 'line',
+        paired_profile.paired_line_profile,
+        {'sample_pitch_um': 0.8, 'width_um': 10.4, 'tracks_per_station': 6, 'minimum_support': 0.98},
+        'gaps', 'linear light')),
     ('receipt', Operation('Receiving evidence check', 'Before and after', 1, 1, 'none', repeat_visit.receiving_check,
         {'minimum_coverage': 0.98}, 'uncertain', 'observed evidence')),
 ])
