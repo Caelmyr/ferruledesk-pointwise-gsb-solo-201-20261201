@@ -23,10 +23,11 @@ from .colour import inspect_point
 from .render import LAYERS, PALETTES, inspection_view, png_bytes, result_image
 from .readback import result_location
 from .receiving import export_receipt, receipt_details, receipt_list, save_receipt
+from .retake import build_order, evaluate_acceptance, order_public
 from .reviews import change_status, review_directory
 from .spot_sheet import contact_sheet, replay_spots
 from .store import BrokenEvidence, MissingRecord, StaleRecord, WorkspaceStore
-from .values import InputError, boolean, integer, mapping, sequence, text_value
+from .values import InputError, boolean, integer, mapping, record_id, sequence, text_value
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -63,6 +64,30 @@ def image_response(rgb, used=None):
 def download(data, mime, name):
     safe = re.sub(r"[^a-zA-Z0-9_.-]+", "-", name).strip("-")[:115] or "evidence"
     return send_file(BytesIO(data), mimetype=mime, as_attachment=True, download_name=safe)
+
+
+def _retake_nominal(order, data):
+    shift = mapping(data.get("nominal_shift"), "Repeat sheet nominal displacement")
+    shift_x = integer(shift.get("x"), "Nominal horizontal displacement", -1000, 1000)
+    shift_y = integer(shift.get("y"), "Nominal vertical displacement", -1000, 1000)
+    # The vertical component is known once the operator fills the sheet nominal;
+    # the actual offset may only wander horizontally within the integer band.
+    return shift_x, shift_y
+
+
+def _suggested_window(specification, nominal, frame_shape):
+    planned = specification["window"]
+    shift_x, shift_y = nominal
+    origin_x = planned["origin_x"] + shift_x
+    origin_y = planned["origin_y"] + shift_y
+    height, width = frame_shape
+    if origin_x < 0 or origin_y < 0 or origin_x + planned["width_px"] > width or origin_y + planned["height_px"] > height:
+        raise InputError("The planned retake window falls outside this repeat frame at the nominal placement.")
+    return {
+        "origin_x": origin_x, "origin_y": origin_y,
+        "width_px": planned["width_px"], "height_px": planned["height_px"],
+        "planned": {"origin_x": planned["origin_x"], "origin_y": planned["origin_y"]},
+    }
 
 
 def create_app(data_root=None):
@@ -284,6 +309,60 @@ def create_app(data_root=None):
     @app.post("/api/results/<result_id>/review")
     def evidence_review(result_id):
         return jsonify(change_status(store, result_id, payload())), 201
+
+    @app.get("/api/workspaces/<workspace_id>/retake-orders")
+    def retake_order_list(workspace_id):
+        store.find_workspace(workspace_id)
+        return jsonify(orders=[order_public(order) for order in store.list_retake_orders(workspace_id)])
+
+    @app.post("/api/results/<result_id>/retake-orders")
+    def retake_order_create(result_id):
+        result = store.find_result(result_id)
+        store.find_workspace(result.workspace_id)
+        specification = build_order(store, result, payload())
+        order = store.create_retake_order(result.workspace_id, result.id, specification)
+        return jsonify(order_public(order)), 201
+
+    @app.get("/api/retake-orders/<order_id>")
+    def retake_order_read(order_id):
+        return jsonify(order_public(store.find_retake_order(order_id)))
+
+    @app.post("/api/retake-orders/<order_id>/acceptance-preview")
+    def retake_acceptance_preview(order_id):
+        order = store.find_retake_order(order_id)
+        data = payload()
+        capture = store.find_capture(record_id(data.get("capture_id"), "repeat capture"), order["workspace_id"])
+        nominal = _retake_nominal(order, data)
+        frame = store.load_frame(capture)
+        specification = order["specification"]
+        window = data.get("window")
+        if not isinstance(window, dict):
+            window = _suggested_window(specification, nominal, frame.shape)
+        evaluation = evaluate_acceptance(specification, frame, window, nominal)
+        return jsonify({"evaluation": evaluation, "suggested_window": _suggested_window(specification, nominal, frame.shape)})
+
+    @app.post("/api/retake-orders/<order_id>/acceptance")
+    def retake_acceptance_commit(order_id):
+        order = store.find_retake_order(order_id)
+        data = payload()
+        capture = store.find_capture(record_id(data.get("capture_id"), "repeat capture"), order["workspace_id"])
+        nominal = _retake_nominal(order, data)
+        frame = store.load_frame(capture)
+        window = data.get("window")
+        if not isinstance(window, dict):
+            raise InputError("Register the actual exposure window in the repeat frame's original coordinates.")
+        evaluation = evaluate_acceptance(order["specification"], frame, window, nominal)
+        inspector = text_value(data.get("inspector", ""), "Acceptance inspector", 50)
+        note = text_value(data.get("note", ""), "Acceptance note", 700, required=False)
+        record = {
+            "capture_name": capture.measurement.name,
+            "inspector": inspector,
+            "note": note,
+            "nominal_shift": {"x": nominal[0], "y": nominal[1]},
+            **evaluation,
+        }
+        updated = store.save_retake_acceptance(order, capture.id, record)
+        return jsonify(order_public(updated)), 201
 
     @app.get("/api/results/<result_id>/table.csv")
     def evidence_table(result_id):

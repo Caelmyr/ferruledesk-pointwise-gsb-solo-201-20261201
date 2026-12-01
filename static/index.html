@@ -14,6 +14,7 @@
     <nav id="primary-nav" aria-label="Workbench">
       <button type="button" data-tab="bench" aria-current="page">Inspection</button>
       <button type="button" data-tab="findings">Findings</button>
+      <button type="button" data-tab="retake">Retake orders</button>
       <button type="button" data-tab="receiving">Receiving</button>
     </nav>
     <button type="button" class="top-button" id="open-exchange">Evidence transfer</button>
@@ -72,6 +73,10 @@
     <section id="findings" hidden class="records-view panel" aria-label="Saved findings">
       <div class="panel-head"><div><p class="eyebrow">INSPECTION RECORD</p><h2>Saved findings</h2></div><div class="actions"><label class="sr-only" for="search-findings">Search findings</label><input id="search-findings" placeholder="Search findings"><button id="download-report" type="button">Field sheet PDF</button></div></div>
       <div id="findings-list"></div>
+    </section>
+    <section id="retake" hidden class="records-view panel" aria-label="Local retake orders">
+      <div class="panel-head"><div><p class="eyebrow">SINGLE-EXPOSURE LOCAL RETAKE</p><h2>Retake orders</h2></div><div class="actions"><button type="button" id="refresh-retake" class="compact">Refresh</button></div></div>
+      <div id="retake-list"></div>
     </section>
     <section id="receiving" hidden class="records-view panel" aria-label="Optical receiving">
       <div class="panel-head"><div><p class="eyebrow">OPTICAL RECEIVING</p><h2>Receiving log</h2></div><button type="button" id="open-receive" class="primary">Record disposition</button></div>

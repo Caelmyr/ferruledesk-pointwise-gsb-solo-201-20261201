@@ -58,6 +58,19 @@ CREATE TABLE IF NOT EXISTS receiving(
   UNIQUE(workspace_id, revision)
 );
 CREATE INDEX IF NOT EXISTS receiving_by_subject ON receiving(workspace_id,subject,batch_position,revision);
+CREATE TABLE IF NOT EXISTS retake_order(
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  result_id TEXT NOT NULL REFERENCES result(id), specification TEXT NOT NULL,
+  created_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, UNIQUE(workspace_id, id)
+);
+CREATE INDEX IF NOT EXISTS retake_orders_by_workspace ON retake_order(workspace_id, created_at);
+CREATE TABLE IF NOT EXISTS retake_acceptance(
+  id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES retake_order(id),
+  workspace_id TEXT NOT NULL REFERENCES workspace(id), capture_id TEXT NOT NULL REFERENCES capture(id),
+  record TEXT NOT NULL, recorded_at TEXT NOT NULL, revision INTEGER NOT NULL,
+  previous_id TEXT REFERENCES retake_acceptance(id), UNIQUE(order_id, revision)
+);
+CREATE INDEX IF NOT EXISTS retake_acceptance_by_order ON retake_acceptance(order_id, revision);
 
 """
 
@@ -473,3 +486,87 @@ class WorkspaceStore:
         with closing(self.connect()) as conn:
             rows = conn.execute("SELECT * FROM review WHERE result_id=? ORDER BY revision", (result.id,)).fetchall()
         return [dict(row) for row in rows]
+
+    def list_retake_orders(self, workspace_id):
+        key = record_id(workspace_id, "survey")
+        self.find_workspace(key)
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM retake_order WHERE workspace_id=? ORDER BY created_at,id", (key,)
+            ).fetchall()
+            orders = []
+            for row in rows:
+                orders.append({
+                    "id": row["id"], "workspace_id": row["workspace_id"], "result_id": row["result_id"],
+                    "specification": json.loads(row["specification"]), "created_at": row["created_at"],
+                    "revision": row["revision"], "acceptances": self._acceptance_rows(conn, row["id"]),
+                })
+        return orders
+
+    def find_retake_order(self, order_id, workspace_id=None):
+        key = record_id(order_id, "retake order")
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT * FROM retake_order WHERE id=?", (key,)).fetchone()
+            if row is None:
+                raise MissingRecord("This local retake order no longer exists.")
+            if workspace_id is not None and row["workspace_id"] != workspace_id:
+                raise MissingRecord("This retake order does not belong to the active survey.")
+            order = {
+                "id": row["id"], "workspace_id": row["workspace_id"], "result_id": row["result_id"],
+                "specification": json.loads(row["specification"]), "created_at": row["created_at"],
+                "revision": row["revision"], "acceptances": self._acceptance_rows(conn, row["id"]),
+            }
+        return order
+
+    @staticmethod
+    def _acceptance_rows(conn, order_id):
+        rows = conn.execute(
+            "SELECT * FROM retake_acceptance WHERE order_id=? ORDER BY revision", (order_id,)
+        ).fetchall()
+        return [
+            {
+                "id": row["id"], "order_id": row["order_id"], "workspace_id": row["workspace_id"],
+                "capture_id": row["capture_id"], "record": json.loads(row["record"]),
+                "recorded_at": row["recorded_at"], "revision": row["revision"], "previous_id": row["previous_id"],
+            }
+            for row in rows
+        ]
+
+    RETAKE_ORDER_LIMIT = 24
+    RETAKE_ACCEPTANCE_LIMIT = 12
+
+    def create_retake_order(self, workspace_id, result_id, specification):
+        workspace = self.find_workspace(workspace_id)
+        result = self.find_result(result_id)
+        if result.workspace_id != workspace["id"]:
+            raise InputError("Open the wipe comparison from the active survey before creating a retake order.")
+        identity = uuid4().hex
+        with self.transaction() as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM retake_order WHERE workspace_id=?", (workspace["id"],)
+            ).fetchone()[0]
+            if count >= self.RETAKE_ORDER_LIMIT:
+                raise InputError("This survey has reached its local retake order limit.")
+            conn.execute(
+                "INSERT INTO retake_order (id,workspace_id,result_id,specification,created_at,revision) VALUES (?,?,?,?,?,1)",
+                (identity, workspace["id"], result.id, json_text(specification), now_iso()),
+            )
+        return self.find_retake_order(identity)
+
+    def save_retake_acceptance(self, order, capture_id, record):
+        capture = self.find_capture(capture_id, order["workspace_id"])
+        identity = uuid4().hex
+        with self.transaction() as conn:
+            previous = conn.execute(
+                "SELECT id,revision FROM retake_acceptance WHERE order_id=? ORDER BY revision DESC LIMIT 1",
+                (order["id"],),
+            ).fetchone()
+            revision = (previous["revision"] if previous is not None else 0) + 1
+            if revision > self.RETAKE_ACCEPTANCE_LIMIT:
+                raise InputError("This retake order has reached its acceptance record limit.")
+            conn.execute(
+                "INSERT INTO retake_acceptance VALUES (?,?,?,?,?,?,?,?)",
+                (identity, order["id"], order["workspace_id"], capture.id, json_text(record),
+                 now_iso(), revision, previous["id"] if previous is not None else None),
+            )
+        return self.find_retake_order(order["id"])

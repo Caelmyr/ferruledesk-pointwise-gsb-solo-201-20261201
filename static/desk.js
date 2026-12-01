@@ -8,7 +8,7 @@ const faceTools = new Set([
 const model = {
   index: [], tools: {}, workspace: null, captures: [], list: [], capture: null, receipt: null,
   tool: 'coverage', tab: 'bench', selection: [], pickCenter: false, pixel: null, result: null,
-  showingResult: false, reportURL: '', lastQuery: 0, defaultBounds: {}, busy: false,
+  showingResult: false, reportURL: '', lastQuery: 0, defaultBounds: {}, busy: false, retakeOrders: [],
 };
 
 function el(tag, text, attrs = {}) {
@@ -129,13 +129,14 @@ q('dialog-form').addEventListener('submit', async (event) => {
 
 function selectTab(name) {
   model.tab = name;
-  for (const section of ['bench', 'findings', 'receiving']) q(section).hidden = !model.workspace || section !== name;
+  for (const section of ['bench', 'findings', 'retake', 'receiving']) q(section).hidden = !model.workspace || section !== name;
   q('welcome').hidden = Boolean(model.workspace);
   for (const button of q('primary-nav').querySelectorAll('button')) {
     if (button.dataset.tab === name) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
   if (name === 'findings') renderFindings();
+  if (name === 'retake') renderRetakeOrders();
   if (name === 'receiving') refreshReceipts().catch(errorMessage);
 }
 function updateWorkspaceSelect() {
@@ -482,6 +483,9 @@ function renderReport() {
       openDialog('Reproduction check', [el('p', labelText), statsTable(status.compared_planes)], null);
     }));
     buttons.push(configButton(finding.review?.decision?.status ? 'Review · ' + finding.review.decision.status : 'Review finding', reviewDialog));
+    if (finding.operation === 'cleaning') {
+      buttons.push(configButton('Create retake order', retakeOrderDialog));
+    }
     if (finding.operation === 'calibrate-scale' && report.decision?.usable) {
       buttons.push(configButton('Apply pitch to capture', applyPitch));
     }
@@ -795,6 +799,176 @@ watch('open-receive', receivingDialog);
 watch('download-report', fieldSheet);
 watch('search-findings', renderFindings, 'input');
 watch('close-dialog', () => q('dialog').close());
+watch('refresh-retake', () => renderRetakeOrders());
+
+function pairRowsText(items) {
+  return items.map((item) => `${item.label}: point (${item.point.join(',')}) background (${item.background.join(',')})`).join('\n');
+}
+
+function retakeOrderDialog() {
+  const finding = model.result;
+  const matrix = finding.report.matrix;
+  const shiftX = matrix ? Math.round(matrix[0][2]) : 0;
+  const shiftY = matrix ? Math.round(matrix[1][2]) : 0;
+  const reviewInput = el('textarea', null, {rows: 5, name: 'review_points', spellcheck: false,
+    placeholder: 'P 278 154 271 154\nQ 278 166 272 166'});
+  const refInput = el('textarea', null, {rows: 4, name: 'references', spellcheck: false,
+    placeholder: 'ref1 172 164 177 164'});
+  openDialog('Create local retake order', [
+    el('p', 'Mark each review point and its neighbouring background, plus any fixed texture references. '
+      + 'Each reading uses the 3x3 original pixels centred on the marked pixel.'),
+    label('Review points (label, point x, point y, background x, background y)', reviewInput),
+    label('Fixed references (same format, optional)', refInput),
+    input('Nominal horizontal displacement (px)', 'nominal_shift_x', shiftX, {type: 'number', step: 1}),
+    input('Nominal vertical displacement (px)', 'nominal_shift_y', shiftY, {type: 'number', step: 1}),
+    input('Horizontal placement uncertainty (±px)', 'horizontal_uncertainty', 2, {type: 'number', step: 1, min: 0}),
+  ], 'Save order', async (form) => {
+    const parse = (text, kind) => text.trim().split('\n').filter(Boolean).map((line) => {
+      const parts = line.trim().split(/[\s,]+/);
+      if (parts.length !== 5) throw Error(`Each ${kind} line needs a label and four integers: ${line}`);
+      const nums = parts.slice(1).map(Number);
+      if (nums.some((n) => !Number.isInteger(n))) throw Error(`Coordinates must be whole pixels: ${line}`);
+      return {label: parts[0], point: [nums[0], nums[1]], background: [nums[2], nums[3]]};
+    });
+    const payload = {
+      review_points: parse(form.get('review_points'), 'review point'),
+      references: parse(form.get('references'), 'reference'),
+      nominal_shift_x: Number(form.get('nominal_shift_x')),
+      nominal_shift_y: Number(form.get('nominal_shift_y')),
+      horizontal_uncertainty: Number(form.get('horizontal_uncertainty')),
+    };
+    if (!payload.review_points.length) throw Error('Mark at least one review point and its background.');
+    const order = await post(API + '/results/' + finding.id + '/retake-orders', payload);
+    q('dialog').close();
+    model.retakeOrders = (await request(path('/retake-orders'))).orders;
+    selectTab('retake');
+    openRetakeOrder(order.id);
+    announce('Retake order saved with an 18x20 recommended window.');
+  });
+}
+
+async function renderRetakeOrders() {
+  if (!model.workspace) return;
+  model.retakeOrders = (await request(path('/retake-orders'))).orders;
+  const container = q('retake-list');
+  if (!model.retakeOrders.length) {
+    container.replaceChildren(el('p', 'No local retake orders yet. Open a saved wipe comparison and choose Create retake order.', {class: 'empty-copy'}));
+    return;
+  }
+  const rows = model.retakeOrders.map((order) => {
+    const spec = order.specification;
+    const last = order.acceptances[order.acceptances.length - 1];
+    const status = last ? last.record.summary.closure : 'not accepted';
+    return append(el('article', null, {class: 'record-row'}),
+      append(el('div'),
+        el('strong', 'Retake order · ' + order.id.slice(0, 8)),
+        el('p', [
+          `Window ${spec.window.width_px}x${spec.window.height_px} at (${spec.window.origin_x}, ${spec.window.origin_y})`,
+          `${spec.scheduled_readings.length} scheduled · ${spec.outside_window.length} outside`,
+          status,
+        ].join(' · '))),
+      append(el('div', null, {class: 'actions'}), configButton('Open order', () => openRetakeOrder(order.id))));
+  });
+  container.replaceChildren(...rows);
+}
+
+async function openRetakeOrder(orderId) {
+  const order = await request(API + '/retake-orders/' + orderId);
+  const spec = order.specification;
+  const captureOptions = model.captures
+    .filter((c) => c.id !== spec.arrival_capture_id && c.id !== spec.after_capture_id)
+    .map((c) => [c.id, c.measurement.name]);
+  const captureSelect = dropdown('Repeat photo', 'capture_id', captureOptions);
+  const nx = input('Sheet nominal X (px, operator)', 'nominal_x', 0, {type: 'number', step: 1});
+  const ny = input('Sheet nominal Y (px, known)', 'nominal_y', spec.cleaning_shift.y, {type: 'number', step: 1});
+  const winX = input('Actual window origin X (repeat frame)', 'origin_x', '', {type: 'number', step: 1});
+  const winY = input('Actual window origin Y (repeat frame)', 'origin_y', '', {type: 'number', step: 1});
+  const inspector = input('Acceptance inspector', 'inspector', '', {required: true, maxlength: 50});
+  const note = label('Note', el('textarea', null, {name: 'note', rows: 2, maxlength: 700}));
+  const resultBox = el('div', null, {class: 'retake-eval'});
+  const scheduled = el('pre', pairRowsText(spec.scheduled_readings), {class: 'retake-pairs'});
+  const outside = el('pre', spec.outside_window.length ? pairRowsText(spec.outside_window) : 'None', {class: 'retake-pairs'});
+  const fillWindow = configButton('Use suggested actual window', async () => {
+    const data = await post(API + '/retake-orders/' + orderId + '/acceptance-preview', retakeBody(captureSelect, nx, ny));
+    const w = data.suggested_window;
+    winX.querySelector('input').value = w.origin_x;
+    winY.querySelector('input').value = w.origin_y;
+    renderEvaluation(resultBox, data.evaluation);
+  });
+  const preview = configButton('Preview acceptance', async () => {
+    const data = await post(API + '/retake-orders/' + orderId + '/acceptance-preview', retakeBody(captureSelect, nx, ny, winX, winY));
+    renderEvaluation(resultBox, data.evaluation);
+  });
+  const save = el('button', 'Record acceptance', {type: 'button', class: 'primary'});
+  save.addEventListener('click', async () => {
+    const body = retakeBody(captureSelect, nx, ny, winX, winY);
+    body.inspector = inspector.querySelector('input').value;
+    body.note = note.querySelector('textarea').value;
+    if (!body.inspector) throw Error('Enter the acceptance inspector.');
+    if (!body.window) throw Error('Register the actual exposure window origin.');
+    await post(API + '/retake-orders/' + orderId + '/acceptance', body);
+    q('dialog').close();
+    await renderRetakeOrders();
+    await openRetakeOrder(orderId);
+    announce('Acceptance recorded and bound to the original order.');
+  });
+  const history = order.acceptances.length ? statsTable(order.acceptances.map((a) => ({
+    revision: a.revision, capture: a.record.capture_name, inspector: a.record.inspector,
+    nominal: `(${a.record.nominal_shift.x},${a.record.nominal_shift.y})`,
+    window: `(${a.record.window.origin_x},${a.record.window.origin_y})`,
+    closure: a.record.summary.closure, unique_placement: a.record.summary.unique_placement,
+    recorded_at: a.recorded_at,
+  }))) : el('p', 'No acceptance recorded yet.', {class: 'empty-copy'});
+  openDialog('Retake order · ' + orderId.slice(0, 8), [
+    el('p', `Reference tolerance ${spec.thresholds.reference_match}, dark-mark threshold ${spec.thresholds.dark_mark}. `
+      + `Horizontal uncertainty ±${spec.horizontal_uncertainty_px} px.`),
+    el('strong', 'Scheduled readings'), scheduled,
+    el('strong', 'Outside this window (handoff only)'), outside,
+    captureSelect, nx, ny, winX, winY,
+    append(el('div', null, {class: 'actions'}), fillWindow, preview),
+    resultBox, inspector, note,
+    el('strong', 'Acceptance history'), history,
+  ], null);
+  q('dialog-actions').append(save);
+}
+
+function retakeBody(captureSelect, nx, ny, winX, winY) {
+  const body = {
+    capture_id: captureSelect.querySelector('select').value,
+    nominal_shift: {x: Number(nx.querySelector('input').value), y: Number(ny.querySelector('input').value)},
+  };
+  if (winX && winY && winX.querySelector('input').value !== '' && winY.querySelector('input').value !== '') {
+    body.window = {
+      origin_x: Number(winX.querySelector('input').value), origin_y: Number(winY.querySelector('input').value),
+      width_px: 18, height_px: 20,
+    };
+  }
+  return body;
+}
+
+function renderEvaluation(container, ev) {
+  const summary = ev.summary;
+  const head = el('p', `Closure: ${summary.closure} · surviving placements: ${summary.surviving_offsets.length} `
+    + `· unique: ${summary.unique_placement ? 'yes' : 'no'}`);
+  const pointRows = statsTable(ev.points.map((p) => ({
+    point: p.label, settled: p.settled, judgment: p.judgment || '—', reason: p.reason || '',
+  })));
+  const placeRows = statsTable(ev.placements.map((pl) => ({
+    offset: `(${pl.offset.x},${pl.offset.y})`, survives: pl.survives,
+    references: pl.references.filter((r) => r.measured)
+      .map((r) => `${r.label}:${Number(r.contrast).toFixed(4)}${r.matches ? ' match' : ' differs'}`).join(' '),
+    reason: pl.elimination_reason || '',
+  })));
+  const handoff = ev.handoff.length ? statsTable(ev.handoff.map((h) => ({
+    point: h.label, locatable: h.locatable,
+    original: h.original_coordinates ? `(${h.original_coordinates.point.join(',')})` : `(${h.arrival_coordinates.point.join(',')})`,
+    handoff: h.locatable ? 'original coordinates' : 're-readable source range', reason: h.reason || '',
+  }))) : el('p', 'All points settled; no handoff needed.', {class: 'empty-copy'});
+  container.replaceChildren(head,
+    el('details', append(el('summary', 'Point judgments'), pointRows), {open: true}),
+    el('details', append(el('summary', 'Placement checks'), placeRows)),
+    el('details', append(el('summary', 'Handoff for next station'), handoff)));
+}
 
 async function initialize() {
   const data = await request(API + '/tools');
