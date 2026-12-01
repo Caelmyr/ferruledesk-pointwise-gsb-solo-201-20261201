@@ -129,7 +129,7 @@ q('dialog-form').addEventListener('submit', async (event) => {
 
 function selectTab(name) {
   model.tab = name;
-  for (const section of ['bench', 'findings', 'receiving']) q(section).hidden = !model.workspace || section !== name;
+  for (const section of ['bench', 'findings', 'receiving', 'handoff']) q(section).hidden = !model.workspace || section !== name;
   q('welcome').hidden = Boolean(model.workspace);
   for (const button of q('primary-nav').querySelectorAll('button')) {
     if (button.dataset.tab === name) button.setAttribute('aria-current', 'page');
@@ -137,6 +137,7 @@ function selectTab(name) {
   }
   if (name === 'findings') renderFindings();
   if (name === 'receiving') refreshReceipts().catch(errorMessage);
+  if (name === 'handoff') refreshHandoffs().catch(errorMessage);
 }
 function updateWorkspaceSelect() {
   const options = model.index.map((row) => el('option', row.title, {value: row.id}));
@@ -754,6 +755,237 @@ async function fieldSheet() {
   if (!model.list.length) throw Error('Save at least one finding to include on the field sheet.');
   await post(path('/field-sheet.pdf'), {title:'Ferrule inspection', results:model.list.slice(0, 10).map((row) => row.id)}, true);
 }
+
+/* ---------- Cross-station reset orders ---------- */
+
+const handoffPath = (suffix = '') => path('/handoff' + suffix);
+const captureOptions = (selected) => model.captures.map((item) => {
+  const option = el('option', item.measurement.name, {value: item.id});
+  if (item.id === selected) option.selected = true;
+  return option;
+});
+
+function registrationChoices() {
+  return model.list.filter((item) => item.operation === 'registration' && item.captures.length === 2)
+    .map((item) => [item.id, item.captures.map((c) => c.name).join(' / ')]);
+}
+
+function pointRowsField(points) {
+  const fieldset = el('fieldset', null, {id: 'handoff-points', class: 'handoff-points'});
+  const add = el('button', 'Add review point', {type: 'button', class: 'text-button'});
+  const draw = (x = '', y = '', keyPoint = false) => {
+    const row = el('div', null, {class: 'form-row handoff-point-row'});
+    row.append(input('X (original px)', 'point-x', x, {type: 'number', step: 'any', required: true}),
+      input('Y (original px)', 'point-y', y, {type: 'number', step: 'any', required: true}));
+    const keyLabel = el('label', null);
+    const checkbox = el('input', null, {type: 'checkbox', name: 'point-key'});
+    checkbox.checked = keyPoint;
+    keyLabel.append(checkbox, ' Key point (needs two independent routes)');
+    const remove = el('button', 'Remove', {type: 'button', class: 'text-button'});
+    remove.addEventListener('click', () => { row.remove(); });
+    row.append(keyLabel, remove);
+    fieldset.append(row);
+  };
+  (points || []).forEach((p) => draw(p.x, p.y, p.key));
+  add.addEventListener('click', () => draw());
+  fieldset.append(add);
+  return fieldset;
+}
+
+function readPointRows(fieldset) {
+  return [...fieldset.querySelectorAll('.handoff-point-row')].map((row) => ({
+    x: Number(row.querySelector('[name=point-x]').value),
+    y: Number(row.querySelector('[name=point-y]').value),
+    key: row.querySelector('[name=point-key]').checked,
+  })).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+}
+
+function rectangleField(defaultCorners) {
+  const group = el('div', null, {class: 'form-row'});
+  const x0 = el('input', null, {name: 'rect-x0', type: 'number', value: defaultCorners[0][0], required: true});
+  const y0 = el('input', null, {name: 'rect-y0', type: 'number', value: defaultCorners[0][1], required: true});
+  const x1 = el('input', null, {name: 'rect-x1', type: 'number', value: defaultCorners[1][0], required: true});
+  const y1 = el('input', null, {name: 'rect-y1', type: 'number', value: defaultCorners[1][1], required: true});
+  group.append(label('Rect min X', x0), label('min Y', y0), label('max X', x1), label('max Y', y1));
+  return group;
+}
+
+function handoffDialog() {
+  const choices = registrationChoices();
+  if (!choices.length) {
+    openDialog('New reset order', [el('p', 'Save at least one two-photo registration finding first.')], null);
+    return;
+  }
+  const startSelect = el('select', null, {name: 'start_capture_id', required: true});
+  const destinationSelect = el('select', null, {name: 'destination_capture_id', required: true});
+  startSelect.append(...captureOptions(model.captures[0]?.id));
+  const afterCapture = model.captures.find((c) => c.measurement.specimen_part?.includes?.('after'));
+  destinationSelect.append(...captureOptions(afterCapture?.id));
+  const regList = el('div', null, {id: 'handoff-registrations', class: 'handoff-regs'});
+  const chosen = new Map();
+  const renderRegs = () => {
+    regList.replaceChildren();
+    for (const [resultId, labelText] of choices) {
+      const finding = model.list.find((item) => item.id === resultId);
+      const row = el('div', null, {class: 'handoff-reg-row'});
+      const toggle = el('input', null, {type: 'checkbox', name: 'reg', value: resultId});
+      toggle.checked = chosen.has(resultId);
+      const checkLabel = el('label', null);
+      checkLabel.append(toggle, el('span', labelText));
+      toggle.addEventListener('change', () => {
+        if (toggle.checked) chosen.set(resultId, [[100, 80], [330, 270]]);
+        else chosen.delete(resultId);
+        renderRegs();
+      });
+      row.append(checkLabel);
+      if (chosen.has(resultId)) {
+        const rect = rectangleField(chosen.get(resultId));
+        rect.addEventListener('change', () => {
+          chosen.set(resultId, [
+            [Number(rect.querySelector('[name=rect-x0]').value), Number(rect.querySelector('[name=rect-y0]').value)],
+            [Number(rect.querySelector('[name=rect-x1]').value), Number(rect.querySelector('[name=rect-y1]').value)],
+          ]);
+        });
+        row.append(rect);
+      }
+      regList.append(row);
+    }
+  };
+  renderRegs();
+  const pointsField = pointRowsField();
+  openDialog('New cross-station reset order', [
+    label('Start original', startSelect), label('Destination original', destinationSelect),
+    el('p', 'Pick the registration reports for this order and give the calibration rectangle actually marked in each reference photo.', {class: 'report-note'}),
+    regList, pointsField,
+  ], 'Preview order', async () => {
+    const payload = {
+      start_capture_id: startSelect.value, destination_capture_id: destinationSelect.value,
+      registrations: [...chosen.entries()].map(([result_id, rectangle]) => ({result_id, rectangle})),
+      points: readPointRows(pointsField),
+    };
+    if (!payload.registrations.length) throw Error('Choose at least one registration report.');
+    if (!payload.points.length) throw Error('Add at least one review point.');
+    const preview = await post(handoffPath('/preview'), payload);
+    openOrderPreview(preview, payload);
+  });
+}
+
+function statusBadge(status) {
+  const tone = status === 'handed_over' ? 'good' : status === 'held_conflict' ? 'warn' : 'hold';
+  return el('span', status.replaceAll('_', ' '), {class: 'label label-' + tone});
+}
+
+function openOrderPreview(preview, payload) {
+  const report = preview.report;
+  const rows = report.point_results.map((entry) => append(el('tr'),
+    el('td', 'p' + entry.point_index + (entry.key ? ' ★' : '')),
+    el('td', entry.x + ', ' + entry.y),
+    el('td', statusBadge(entry.status)),
+    el('td', entry.finalized_routes.map((r) => r.edges.join('→') + ' → ' + r.target_xy.join(', ')).join(' | ') || '—'),
+    el('td', entry.conflicts.map((c) => c.edges_a.join('→') + ' vs ' + c.edges_b.join('→') + ' (' + c.distance_px + ' px)').join('; ') || '—')));
+  const table = append(el('div', null, {class: 'table-viewport'}),
+    append(el('table'), append(el('thead'), append(el('tr'),
+      el('th', 'Point', {scope: 'col'}), el('th', 'Start xy', {scope: 'col'}),
+      el('th', 'Status', {scope: 'col'}), el('th', 'Finalized routes', {scope: 'col'}),
+      el('th', 'Conflicts', {scope: 'col'}))), append(el('tbody'), ...rows)));
+  const content = [
+    el('p', 'Recommended adopted registrations: ' + report.recommendation.adopted_edges.join(', ') +
+      ' · handed over ' + report.recommendation.handed + ' points · key points completed ' +
+      report.recommendation.key_completed, {class: 'report-note'}),
+    table,
+  ];
+  if (report.missing_evidence.length) {
+    const details = el('details', null, {class: 'table-block'});
+    details.append(el('summary', 'Missing evidence (' + report.missing_evidence.length + ')'));
+    const list = el('ul');
+    report.missing_evidence.forEach((item) => list.append(el('li',
+      'p' + item.point_index + ' (' + item.x + ', ' + item.y + '): ' + item.reason)));
+    details.append(list);
+    content.push(details);
+  }
+  openDialog('Reset order preview', content, 'Save order', async () => {
+    await post(handoffPath('/orders'), payload);
+    q('dialog').close();
+    await refreshHandoffs();
+    announce('Reset order saved with registrations ' + report.recommendation.adopted_edges.join(', ') + '.');
+  });
+}
+
+async function refreshHandoffs() {
+  if (!model.workspace) return;
+  const data = await request(handoffPath('/orders'));
+  const rows = data.orders.map((order) => append(el('article', null, {class: 'record-row'}),
+    append(el('div'), el('strong', order.start + ' → ' + order.destination),
+      el('p', 'Adopted ' + order.adopted_edges.join(', ') + ' · handed ' + order.handed +
+        ' · key double-evidence ' + order.key_completed + ' · ' + localTime(order.created_at))),
+    append(el('div', null, {class: 'actions'}),
+      configButton('Open order', () => viewOrder(order.id)))));
+  q('handoff-list').replaceChildren(...(rows.length ? rows :
+    [el('p', 'No cross-station reset orders yet.', {class: 'empty-copy'})]));
+}
+
+function routeCheckTable(checks) {
+  const body = checks.map((check) => append(el('tr'),
+    el('td', check.route), el('td', check.edges.join('→')),
+    el('td', String(check.gate_passed) + ' (' + check.drift_px + ' px)'),
+    el('td', check.complete ? 'complete' : ('stopped: ' + JSON.stringify(check.stopped_at || ''))),
+    el('td', check.reported ? check.reported.nearest_original_px.join(', ') + ' · L ' +
+      check.reported.median_linear_luminance : '—')));
+  return append(el('div', null, {class: 'table-viewport'}),
+    append(el('table'), append(el('thead'), append(el('tr'),
+      el('th', 'Route', {scope: 'col'}), el('th', 'Edges', {scope: 'col'}),
+      el('th', '0.25 px gate', {scope: 'col'}), el('th', 'Reverse replay', {scope: 'col'}),
+      el('th', 'Reported original', {scope: 'col'}))), append(el('tbody'), ...body)));
+}
+
+function resetDialog(order, entry) {
+  const target = entry.finalized_routes[0]?.target_xy;
+  openDialog('Reset point p' + entry.point_index + (entry.key ? ' ★' : ''), [
+    el('p', 'Finalized target on ' + order.report.destination_capture.name + ': ' +
+      entry.finalized_routes.map((r) => r.target_xy.join(', ')).join(' | '), {class: 'report-note'}),
+    input('Actual reset X (sub-pixel)', 'actual_x', target ? target[0] : '', {type: 'number', step: 'any', required: true}),
+    input('Actual reset Y (sub-pixel)', 'actual_y', target ? target[1] : '', {type: 'number', step: 'any', required: true}),
+    input('Inspector', 'inspector', '', {maxlength: 50, required: true}),
+    label('Note', el('textarea', null, {name: 'note', maxlength: 500, rows: 2})),
+  ], 'Verify reset', async (form) => {
+    const result = await post(handoffPath('/orders/' + order.id + '/reset'), {
+      point_index: entry.point_index, actual_x: Number(form.get('actual_x')),
+      actual_y: Number(form.get('actual_y')), inspector: form.get('inspector'), note: form.get('note'),
+    });
+    openDialog('Reset verification', [
+      el('p', (result.complete ? 'Whole route holds' : 'Reset not complete') + ' · ' + result.completion_reason),
+      routeCheckTable(result.route_checks),
+    ], null);
+    await refreshHandoffs();
+  });
+}
+
+async function viewOrder(orderId) {
+  const order = await request(handoffPath('/orders/' + orderId));
+  const binding = order.binding_check.holds
+    ? el('p', 'All ' + order.binding_check.registrations.length + ' adopted registrations still reproduce their original captures and transforms.', {class: 'report-note'})
+    : el('p', 'Binding check failed; the order cannot be replayed until the registrations are restored.', {class: 'error'});
+  const pointBody = order.report.point_results.map((entry) => {
+    const cells = append(el('tr'),
+      el('td', 'p' + entry.point_index + (entry.key ? ' ★' : '')),
+      el('td', entry.x + ', ' + entry.y), el('td', statusBadge(entry.status)),
+      el('td', entry.finalized_routes.map((r) => r.edges.join('→') + ' → ' + r.target_xy.join(', ')).join(' | ') || '—'),
+      el('td', entry.conflicts.map((c) => c.edges_a.join('→') + ' vs ' + c.edges_b.join('→')).join('; ') || '—'));
+    if (entry.status === 'handed_over') {
+      cells.append(append(el('td'), configButton('Reset verify', () => resetDialog(order, entry))));
+    } else cells.append(el('td', '—'));
+    return cells;
+  });
+  const table = append(el('div', null, {class: 'table-viewport'}),
+    append(el('table'), append(el('thead'), append(el('tr'),
+      ...['Point', 'Start xy', 'Status', 'Finalized routes', 'Conflicts', 'Next station'].map((h) => el('th', h, {scope: 'col'})))),
+      append(el('tbody'), ...pointBody)));
+  const records = order.reset_records.length ? [el('h3', 'Reset records (' + order.reset_records.length + ')'),
+    routeCheckTable(order.reset_records.flatMap((r) => r.report.route_checks))] : [];
+  openDialog(order.report.start_capture.name + ' → ' + order.report.destination_capture.name,
+    [binding, table, ...records], null);
+}
+
 q('primary-nav').addEventListener('click', (event) => {
   const target = event.target.closest('button[data-tab]');
   if (target) selectTab(target.dataset.tab);
@@ -792,6 +1024,7 @@ watch('source-files', showSourceFiles);
 watch('pin-pixel', pinDialog);
 watch('saved-probes', showSavedSpots);
 watch('open-receive', receivingDialog);
+watch('open-handoff', handoffDialog);
 watch('download-report', fieldSheet);
 watch('search-findings', renderFindings, 'input');
 watch('close-dialog', () => q('dialog').close());

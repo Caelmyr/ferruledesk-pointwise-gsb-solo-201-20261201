@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS receiving(
   UNIQUE(workspace_id, revision)
 );
 CREATE INDEX IF NOT EXISTS receiving_by_subject ON receiving(workspace_id,subject,batch_position,revision);
+CREATE TABLE IF NOT EXISTS reset_order(
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  params TEXT NOT NULL, report TEXT NOT NULL, fingerprint TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reset_orders_by_workspace ON reset_order(workspace_id);
+CREATE TABLE IF NOT EXISTS reset_record(
+  id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES reset_order(id),
+  point_index INTEGER NOT NULL, actual_xy TEXT NOT NULL, report TEXT NOT NULL,
+  inspector TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reset_records_by_order ON reset_record(order_id);
 
 """
 
@@ -78,6 +89,8 @@ OPERATIONS_RESULT_LIMIT = 96
 CAPTURE_LIMIT = 36
 SPOT_LIMIT = 200
 WORKSPACE_LIMIT = 100
+RESET_ORDER_LIMIT = 40
+RESET_RECORD_LIMIT = 500
 FRAME_BLOB_LIMIT = 30 * 1024**2
 RESULT_BLOB_LIMIT = 35 * 1024**2
 
@@ -199,6 +212,26 @@ class ResultHandle:
             "source": self.source,
             "fingerprint": self.fingerprint,
         }
+
+
+@dataclass
+class _ResetOrder:
+    id: str
+    workspace_id: str
+    params: dict
+    report: dict
+    fingerprint: str
+    created_at: str
+    records: list = None
+
+    def __post_init__(self):
+        if self.records is None:
+            self.records = []
+
+    def public(self):
+        return {"id": self.id, "workspace_id": self.workspace_id, "params": self.params,
+                "report": self.report, "fingerprint": self.fingerprint,
+                "created_at": self.created_at, "reset_records": self.records}
 
 
 def _from_capture(row):
@@ -473,3 +506,56 @@ class WorkspaceStore:
         with closing(self.connect()) as conn:
             rows = conn.execute("SELECT * FROM review WHERE result_id=? ORDER BY revision", (result.id,)).fetchall()
         return [dict(row) for row in rows]
+
+    def list_reset_orders(self, workspace_id):
+        key = record_id(workspace_id, "survey")
+        self.find_workspace(key)
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM reset_order WHERE workspace_id=? ORDER BY created_at DESC,id", (key,)
+            ).fetchall()
+        return [{"id": row["id"], "workspace_id": row["workspace_id"],
+                 "params": json.loads(row["params"]), "report": json.loads(row["report"]),
+                 "fingerprint": row["fingerprint"], "created_at": row["created_at"]} for row in rows]
+
+    def find_reset_order(self, order_id, workspace_id=None):
+        key = record_id(order_id, "reset order")
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT * FROM reset_order WHERE id=?", (key,)).fetchone()
+        if row is None or (workspace_id is not None and row["workspace_id"] != workspace_id):
+            raise MissingRecord("This cross-station reset order does not exist in the active survey.")
+        order = _ResetOrder(row["id"], row["workspace_id"], json.loads(row["params"]),
+                            json.loads(row["report"]), row["fingerprint"], row["created_at"])
+        with closing(self.connect()) as conn:
+            records = conn.execute("SELECT * FROM reset_record WHERE order_id=? ORDER BY created_at,id", (key,)).fetchall()
+        order.records[:] = [dict(row, actual_xy=json.loads(row["actual_xy"]), report=json.loads(row["report"]))
+                            for row in records]
+        return order
+
+    def create_reset_order(self, workspace_id, params, report, fingerprint):
+        key = record_id(workspace_id, "survey")
+        self.find_workspace(key)
+        with self.transaction() as conn:
+            count = conn.execute("SELECT count(*) FROM reset_order WHERE workspace_id=?", (key,)).fetchone()[0]
+            if count >= RESET_ORDER_LIMIT:
+                raise InputError("This survey has reached its reset order limit.")
+            identity = uuid4().hex
+            conn.execute(
+                "INSERT INTO reset_order VALUES (?,?,?,?,?,?)",
+                (identity, key, json_text(params), json_text(report), fingerprint, now_iso()),
+            )
+        return self.find_reset_order(identity)
+
+    def add_reset_record(self, order, report):
+        with self.transaction() as conn:
+            count = conn.execute("SELECT count(*) FROM reset_record WHERE order_id=?", (order.id,)).fetchone()[0]
+            if count >= RESET_RECORD_LIMIT:
+                raise InputError("This reset order has reached its verification record limit.")
+            identity = uuid4().hex
+            conn.execute(
+                "INSERT INTO reset_record (id,order_id,point_index,actual_xy,report,inspector,note,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (identity, order.id, report["point_index"], json_text(report["actual_xy"]),
+                 json_text(report), report["inspector"], report["note"], now_iso()),
+            )
+        return identity

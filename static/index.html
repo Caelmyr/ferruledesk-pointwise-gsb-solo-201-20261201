@@ -15,6 +15,7 @@
       <button type="button" data-tab="bench" aria-current="page">Inspection</button>
       <button type="button" data-tab="findings">Findings</button>
       <button type="button" data-tab="receiving">Receiving</button>
+      <button type="button" data-tab="handoff">Handoff</button>
     </nav>
     <button type="button" class="top-button" id="open-exchange">Evidence transfer</button>
   </header>
@@ -76,6 +77,12 @@
     <section id="receiving" hidden class="records-view panel" aria-label="Optical receiving">
       <div class="panel-head"><div><p class="eyebrow">OPTICAL RECEIVING</p><h2>Receiving log</h2></div><button type="button" id="open-receive" class="primary">Record disposition</button></div>
       <div id="receipt-list"></div>
+    </section>
+    <section id="handoff" hidden class="records-view panel" aria-label="Cross-station reset orders">
+      <div class="panel-head"><div><p class="eyebrow">CROSS-STATION RESET</p><h2>Reset orders</h2>
+        <p class="report-note">Walk review points from the start original to the destination original along saved two-photo registrations. Each hop is checked on real 5×5 pixel windows inside the calibration rectangle.</p></div>
+        <button type="button" id="open-handoff" class="primary">New reset order</button></div>
+      <div id="handoff-list"></div>
     </section>
   </main>
   <dialog id="dialog" aria-labelledby="dialog-title">

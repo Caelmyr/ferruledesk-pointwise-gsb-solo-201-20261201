@@ -15,6 +15,7 @@ from .demo import TRAINING_LABEL, TRAINING_SOURCE, survey_frames
 from .export import capture_uploads, encoded_csv, fields_for, graphic, grid_csv
 from .frame import Scene, from_upload
 from .fieldreport import field_sheets
+from .handoff_web import list_orders, preview_order, read_order, reset_point, save_order
 from .intake import commit_capture_batch, example_manifest, stage_capture_batch
 from .restore import create_restored_survey, receipt
 from .survey_index import GROUPS, REVIEW_OPTIONS, event_timeline, search_saved
@@ -395,6 +396,27 @@ def create_app(data_root=None):
         spots = store.spot_readings(capture_id)
         return jsonify(replay_spots(store.load_frame(capture), spots))
 
+    @app.post("/api/workspaces/<workspace_id>/handoff/preview")
+    def handoff_preview(workspace_id):
+        return jsonify(preview_order(store, workspace_id, payload()))
+
+    @app.post("/api/workspaces/<workspace_id>/handoff/orders")
+    def handoff_save(workspace_id):
+        body, status = save_order(store, workspace_id, payload())
+        return jsonify(body), status
+
+    @app.get("/api/workspaces/<workspace_id>/handoff/orders")
+    def handoff_list(workspace_id):
+        return jsonify(list_orders(store, workspace_id))
+
+    @app.get("/api/workspaces/<workspace_id>/handoff/orders/<order_id>")
+    def handoff_read(workspace_id, order_id):
+        return jsonify(read_order(store, workspace_id, order_id))
+
+    @app.post("/api/workspaces/<workspace_id>/handoff/orders/<order_id>/reset")
+    def handoff_reset(workspace_id, order_id):
+        body, status = reset_point(store, workspace_id, order_id, payload())
+        return jsonify(body), status
 
     return app
 

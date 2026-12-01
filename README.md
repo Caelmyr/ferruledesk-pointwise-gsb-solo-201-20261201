@@ -26,6 +26,20 @@ The workbench provides ring geometry, a measured rim-circle fit, opposed diamete
 
 The renderer retains the selected detector frame and distinguishes stage data from original file bytes. Photographs may be single-frame PNG, TIFF, JPEG or WebP with a supported 8-bit color or grayscale encoding. Uploads accept an 18 MiB photo and an optional 6 MiB monochrome support mask. The detector is limited to 1,024 pixels per side and 750,000 pixels. Each survey permits 36 captures and 96 saved findings. The separate ZIP import limit and result export limits are shown at the relevant intake controls when exceeded.
 
+## Cross-station reset orders
+
+The **Handoff** tab turns saved two-photo registration reports into a reset order that passes review points from one station's original photo (for example F-24 Arrival) to another's (After cleaning), optionally through intermediate photos. One order adopts a single shared set of registrations; their stored direction and transform are never altered. Because each saved matrix maps the second photo onto the reference photo, forward planning applies its inverse, while an actual reset replays the original matrix backwards.
+
+Each hop rounds the position to its nearest original pixel and checks a real 5×5 window in both photos. The reference-side window must lie completely inside the calibration rectangle recorded for that registration in its reference photo, and both windows must contain complete real pixels (support-mask gaps fail the hop). Sub-pixel coordinates are retained when routes are compared, and a route never crosses the same photo twice. Any two passable adopted routes whose destination targets differ by more than 0.25 original pixels put the point on hold as a conflict; a key point is only handed over when two routes without any shared registration both hold. The workbench recommends the smallest adopted set that maximizes handed points while preserving key-point double evidence, and lists every missing-evidence and conflicting route.
+
+At the next station, an operator enters the actual sub-pixel reset coordinate on the destination photo. It must land within 0.25 original pixels of each finalized route target, after which every route is walked backwards with the same 5×5 window checks. A complete route reports the recovered original-photo coordinate and the median linear luminance of its window; key points still require two independent complete routes. Stopped runs name the segment and reason (no real pixels, a single remaining route, or target drift). Orders and reset records persist with a fingerprint and per-registration binding checks, so reopening an order shows exactly which registrations handed over each point.
+
+The end-to-end exercise is scripted (demo survey, the five F-24 translation registrations, ordering, and reset replay):
+
+```sh
+python3 scripts/handoff_practice.py data-handoff-practice
+```
+
 Physical calibration uses a scalar scale and detector pixel-center coordinates. The circular guides and user-selected coverage parameters describe the local inspection. The optical detector candidates, synthetic material and review log support visual inspection. Certification, optical insertion-loss measurement, and automatic multi-capture acceptance are outside the normal product scope.
 
 ## Backend count
