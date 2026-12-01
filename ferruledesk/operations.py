@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import calibration, camera, clock_scan, colour, colour_change, cover, defects, edge_breaks, ferrule, optical_quality, quality, registration, render, repeat_visit, ring_landmarks, scale, texture, wipe_spots
+from . import calibration, camera, clock_scan, colour, colour_change, cover, defects, edge_breaks, ferrule, optical_quality, quality, registration, render, repeat_visit, ring_landmarks, scale, texture, wipe_spots, axial_card
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -65,6 +65,8 @@ TOOLS = OrderedDict([
         {'low_code': 3, 'high_code': 252, 'code_count': 10}, 'clipping', 'camera code')),
     ('focus', Operation('Optical focus field', 'Image quality', 1, 1, 'polygon', quality.focus_grid,
         {'cell_px': 32, 'minimum_structure': 0.025}, 'uncertain', 'relative support')),
+    ('axial-card', Operation('Axial re-measurement card · 轴向复量卡', 'Image quality', 1, 36, 'none',
+        axial_card.axial_card_tool, dict(axial_card.DEFAULT_PARAMS), 'selection', 'focus score (p60)')),
     ('edge-resolution', Operation('Slanted target resolution', 'Image quality', 1, 1, 'pair', optical_quality.inspect_edge,
         {'half_width_px': 6.5, 'minimum_contrast': 0.1}, 'selection', 'linear light')),
     ('tone', Operation('Camera exposure clipping', 'Image quality', 1, 1, 'none', render.histogram_review,

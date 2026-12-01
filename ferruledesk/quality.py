@@ -97,18 +97,37 @@ def _laplacian_magnitude(lights, support):
     return np.abs(laplace), fully_sampled
 
 
+def focus_score_planes(frame, detail_min, selected=None):
+    """Existing optical-focus score basis shared by the focus field and the axial card.
+
+    The per-pixel score is the Laplacian magnitude divided by the local 5×5 RMS
+    contrast, written only at pixels that are fully sampled, well supported and
+    above the detail-contrast threshold.  ``selected`` optionally gates the
+    measurement scope (a drawn polygon); ``None`` means the whole detector grid.
+    """
+    light, valid = luminance_from_frame(frame)
+    local_spread, filled = _normalised_variance(light, valid, 5)
+    curvature, fully_sampled = _laplacian_magnitude(light, valid)
+    scope = np.ones(frame.shape, dtype=bool) if selected is None else np.asarray(selected, dtype=bool)
+    measured = valid & scope & (filled > 0.92) & fully_sampled
+    informative = measured & (local_spread >= detail_min)
+    score = np.full(frame.shape, np.nan, dtype=float)
+    np.divide(curvature, local_spread, out=score, where=informative)
+    return {
+        "light": light, "valid": valid, "spread": local_spread, "filled": filled,
+        "curvature": curvature, "fully_sampled": fully_sampled,
+        "measured": measured, "informative": informative, "score": score,
+    }
+
+
 def focus_grid(frame, params):
     vertices, selected = read_polygon(params.get("points"), frame.shape)
     detail_min = value_range(params.get("minimum_structure", .025), "Minimum detail contrast", .002, 1)
     width = integer(params.get("cell_px", 32), "Focus tile size", 12, 120)
     limit = value_range(params.get("minimum_ratio", 0.09), "Minimum relative sharpness", 0.01, 0.8)
-    light, valid = luminance_from_frame(frame)
-    local_spread, filled = _normalised_variance(light, valid, 5)
-    curvature, fully_sampled = _laplacian_magnitude(light, valid)
-    measured = valid & selected & (filled > 0.92) & fully_sampled
-    informative = measured & (local_spread >= detail_min)
-    output = np.full(frame.shape, np.nan)
-    np.divide(curvature, local_spread, out=output, where=informative)
+    planes = focus_score_planes(frame, detail_min, selected)
+    output = planes["score"]
+    informative = planes["informative"]
     low = np.zeros(frame.shape, dtype=bool)
     rows = []
     for ys, xs in uniform_blocks(frame.shape, width):
@@ -129,7 +148,7 @@ def focus_grid(frame, params):
         "title": "Optical focus field",
         "annotation": vertices.tolist(),
         "statistics": {
-            "supported_pixels": int(measured.sum()), "informative_pixels": int(informative.sum()),
+            "supported_pixels": int(planes["measured"].sum()), "informative_pixels": int(informative.sum()),
             "soft_patches": sum(item["likely_soft"] for item in rows),
             "uniform_patches": sum(not item["has_measurable_detail"] for item in rows),
         },

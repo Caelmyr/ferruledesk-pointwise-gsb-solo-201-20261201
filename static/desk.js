@@ -9,13 +9,17 @@ const model = {
   index: [], tools: {}, workspace: null, captures: [], list: [], capture: null, receipt: null,
   tool: 'coverage', tab: 'bench', selection: [], pickCenter: false, pixel: null, result: null,
   showingResult: false, reportURL: '', lastQuery: 0, defaultBounds: {}, busy: false,
+  card: null, finalize: null, cardSeq: 0,
 };
 
 function el(tag, text, attrs = {}) {
   const node = document.createElement(tag);
   if (text !== null && text !== undefined) node.textContent = text;
   for (const [key, value] of Object.entries(attrs)) {
-    if (value !== null && value !== undefined) node.setAttribute(key, String(value));
+    if (value !== null && value !== undefined) {
+      if (key === 'textContent') node.textContent = value;
+      else node.setAttribute(key, String(value));
+    }
   }
   return node;
 }
@@ -165,12 +169,16 @@ async function switchWorkspace(id, keep = false) {
   model.result = null;
   model.showingResult = false;
   model.receipt = null;
+  model.card = null;
+  model.finalize = null;
+  q('finalize-panel').hidden = true;
   model.list = (await request(path('/results'))).results;
   localStorage.setItem('ferrule.workspace', id);
   const remembered = localStorage.getItem('ferrule.capture.' + id);
   const chosen = model.captures.find((row) => row.id === (keepCapture || remembered)) || model.captures[0] || null;
   renderHeader();
   selectCapture(chosen);
+  if (model.tool === 'axial-card') initAxialCard();
   selectTab(keep ? model.tab : 'bench');
 }
 function roleName(role) {
@@ -207,6 +215,8 @@ function selectCapture(item) {
   model.pixel = null;
   model.showingResult = false;
   model.result = null;
+  model.finalize = null;
+  q('finalize-panel').hidden = true;
   q('report-panel').hidden = true;
   captureList();
   refillComparison();
@@ -280,7 +290,9 @@ function redraw() {
   const dims = model.showingResult && model.result?.report.geometry;
   const {center, radii_um: radii} = dims ? {center: dims.center_px, radii_um: dims.radii_um} : geometry();
   const scale = dims?.pitch_um || model.capture.measurement.mm_per_pixel * 1000;
-  if (q('show-rings').checked && center.every(Number.isFinite)) {
+  const cardCanvasContext = model.tool === 'axial-card' || model.finalize ||
+    (model.showingResult && model.result?.report?.card_kind === 'axial-card');
+  if (q('show-rings').checked && center.every(Number.isFinite) && !cardCanvasContext) {
     paint.lineWidth = 1.0;
     paint.globalAlpha = model.showingResult ? .85 : .91;
     for (const [n, radius] of radii.entries()) {
@@ -314,6 +326,7 @@ function redraw() {
     paint.fillStyle = '#fff0b4';
     paint.fillRect(model.pixel.x - 2, model.pixel.y - 2, 5, 5);
   }
+  paintAxialOverlays(paint);
   const bar = 20 / scale;
   if (bar >= 8 && bar <= 95) {
     paint.lineWidth = 2;
@@ -349,6 +362,9 @@ function changeTool() {
   model.pickCenter = false;
   q('pair-options').hidden = tool.minimum < 2;
   q('face-options').hidden = !faceTools.has(model.tool);
+  q('axial-card-panel').hidden = model.tool !== 'axial-card';
+  q('save-finding').textContent = model.tool === 'axial-card'
+    ? 'Save axial card · 保存轴向复量卡' : 'Measure and save';
   q('extra-options').value = '';
   q('operation-parameters').replaceChildren();
   for (const [name, value] of Object.entries(tool.defaults)) {
@@ -359,6 +375,7 @@ function changeTool() {
     q('operation-parameters').append(label(pretty(name), field));
   }
   changeDrawing();
+  if (model.tool === 'axial-card') initAxialCard();
   redraw();
 }
 function changeDrawing() {
@@ -403,6 +420,7 @@ function chosenOptions() {
   return params;
 }
 async function runFinding(save) {
+  if (model.tool === 'axial-card') return runAxialCard(save);
   if (!model.capture) throw Error('Choose an original microscope capture.');
   const capIds = [model.capture.id];
   if (myTool().minimum === 2) {
@@ -473,6 +491,7 @@ function renderReport() {
     }
   }
   q('report-tables').replaceChildren(...tables);
+  if (report.card_kind === 'axial-card') renderAxialCardSummary(finding);
   const buttons = [];
   if (finding.id) {
     buttons.push(link('CSV', resultPath('/table.csv')), link('Evidence image', resultPath('/plate.png')));
@@ -482,6 +501,9 @@ function renderReport() {
       openDialog('Reproduction check', [el('p', labelText), statsTable(status.compared_planes)], null);
     }));
     buttons.push(configButton(finding.review?.decision?.status ? 'Review · ' + finding.review.decision.status : 'Review finding', reviewDialog));
+    if (finding.operation === 'axial-card') {
+      buttons.push(configButton('Re-box two locations · 重开定稿', () => startAxialFinalize(finding), 'primary'));
+    }
     if (finding.operation === 'calibrate-scale' && report.decision?.usable) {
       buttons.push(configButton('Apply pitch to capture', applyPitch));
     }
@@ -522,6 +544,492 @@ function applyPitch() {
     selectCapture(model.captures.find((item) => item.id === result.id));
   });
 }
+const AXIAL_PROOF_SOURCE = 'ferruledesk-axial-focus-proof-v1';
+const AXIAL_COLORS = {regular: '#bcec72', key0: '#65e5b4', key1: '#ff8f6b', draft: '#f7b550'};
+
+function ensureCard() {
+  if (!model.card) model.card = {z: {}, regular: [], keys: [null, null], drawTarget: null, draft: null};
+  return model.card;
+}
+function boxCoordText(points) {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return `x ${Math.round(Math.min(...xs))}–${Math.round(Math.max(...xs))} · y ${Math.round(Math.min(...ys))}–${Math.round(Math.max(...ys))}`;
+}
+function paintRectBox(paint, points, color, label, status) {
+  if (!points || points.length < 2) return;
+  paint.save();
+  paint.strokeStyle = color;
+  paint.fillStyle = color;
+  paint.lineWidth = 1.7;
+  paint.beginPath();
+  points.forEach(([x, y], index) => index ? paint.lineTo(x, y) : paint.moveTo(x, y));
+  if (points.length >= 3) paint.closePath();
+  paint.stroke();
+  for (const [x, y] of points) {
+    paint.beginPath(); paint.arc(x, y, 2.6, 0, Math.PI * 2); paint.fill();
+  }
+  if (label) {
+    const top = Math.min(...points.map((p) => p[1]));
+    const text = status && status !== 'verified' ? `${label} · ${status}` : label;
+    paint.font = '600 11px system-ui, sans-serif';
+    const width = paint.measureText(text).width;
+    const boxY = Math.max(0, top - 18);
+    paint.fillStyle = 'rgba(16,26,22,.82)';
+    paint.fillRect(points[0][0], boxY, width + 9, 16);
+    paint.fillStyle = color;
+    paint.fillText(text, points[0][0] + 4, boxY + 12);
+  }
+  paint.restore();
+}
+function paintDraftCorner(paint, corner) {
+  if (!corner) return;
+  paint.save();
+  paint.fillStyle = AXIAL_COLORS.draft;
+  paint.strokeStyle = '#1a2420';
+  paint.lineWidth = 1;
+  paint.beginPath(); paint.arc(corner[0], corner[1], 4, 0, Math.PI * 2); paint.fill(); paint.stroke();
+  paint.restore();
+}
+function paintAxialOverlays(paint) {
+  if (model.finalize) {
+    const f = model.finalize;
+    f.boxes.forEach((box, slot) => {
+      if (box) paintRectBox(paint, box.points, slot === 0 ? AXIAL_COLORS.key0 : AXIAL_COLORS.key1,
+        slot === 0 ? '① 第一处' : '② 第二处');
+    });
+    if (f.draft) paintDraftCorner(paint, f.draft.corner);
+    return;
+  }
+  if (model.tool === 'axial-card' && !model.showingResult && model.card) {
+    const card = model.card;
+    card.regular.forEach((box) => paintRectBox(paint, box.points, AXIAL_COLORS.regular, box.label || box.id));
+    card.keys.forEach((box, slot) => {
+      if (box) paintRectBox(paint, box.points, slot === 0 ? AXIAL_COLORS.key0 : AXIAL_COLORS.key1,
+        slot === 0 ? '① K1 重点一' : '② K2 重点二');
+    });
+    if (card.draft) paintDraftCorner(paint, card.draft.corner);
+  }
+  if (model.showingResult && model.result?.report?.card_kind === 'axial-card') {
+    for (const box of model.result.report.card_overlay || []) {
+      const color = box.role === 'regular' ? AXIAL_COLORS.regular
+        : box.role === 'key_first' ? AXIAL_COLORS.key0
+        : box.role === 'key_second' ? AXIAL_COLORS.key1 : '#ffcc78';
+      paintRectBox(paint, box.points, color, box.label || box.id, box.status);
+    }
+  }
+}
+function renderAxialLayers() {
+  const card = ensureCard();
+  const rows = model.captures.map((capture, index) => {
+    const row = el('div', null, {class: 'axial-layer-row'});
+    row.append(el('span', String(index + 1), {class: 'muted'}));
+    const name = el('small', capture.measurement.name);
+    name.title = capture.measurement.name;
+    const zWrap = el('div', null, {class: 'axial-z'});
+    const input = el('input', null, {
+      type: 'number', step: 'any', value: card.z[capture.id] ?? '', 'data-cid': capture.id,
+      'aria-label': 'Actual Z in micrometres for ' + capture.measurement.name,
+    });
+    input.addEventListener('input', () => { card.z[capture.id] = input.value; });
+    zWrap.append(input, el('span', 'µm'));
+    row.append(name, zWrap);
+    return row;
+  });
+  q('axial-layers').replaceChildren(...rows);
+}
+function axialBoxRow(box, color, onRemove) {
+  const row = el('div', null, {class: 'axial-box-row'});
+  row.append(el('span', null, {class: 'axial-box-dot', style: `background:${color}`}));
+  const text = append(el('div'), el('strong', box.label || box.id),
+    el('span', null, {class: 'axial-coords', textContent: boxCoordText(box.points)}));
+  row.append(text);
+  row.append(configButton('Remove', onRemove, 'text-button'));
+  return row;
+}
+function renderAxialBoxList() {
+  const card = ensureCard();
+  const host = q('axial-box-list');
+  host.replaceChildren();
+  card.regular.forEach((box, index) => {
+    host.append(axialBoxRow(box, AXIAL_COLORS.regular, () => {
+      card.regular.splice(index, 1); renderAxialBoxList(); redraw();
+    }));
+  });
+  card.keys.forEach((box, slot) => {
+    if (box) {
+      host.append(axialBoxRow(box, slot === 0 ? AXIAL_COLORS.key0 : AXIAL_COLORS.key1, () => {
+        card.keys[slot] = null; renderAxialBoxList(); redraw();
+      }));
+    } else {
+      const row = el('div', null, {class: 'axial-box-row'});
+      row.append(el('span', null, {class: 'axial-box-dot',
+        style: `background:transparent;border:1.5px dashed ${slot === 0 ? AXIAL_COLORS.key0 : AXIAL_COLORS.key1}`}));
+      row.append(el('strong', slot === 0 ? 'Key location 1 · 重点框一 (not drawn)' : 'Key location 2 · 重点框二 (not drawn)'));
+      host.append(row);
+    }
+  });
+  syncAxialDrawButtons();
+}
+function syncAxialDrawButtons() {
+  const card = model.card;
+  const active = card?.drawTarget;
+  const states = [
+    ['axial-draw-regular', active?.kind === 'regular'],
+    ['axial-draw-key0', active?.kind === 'key' && active.slot === 0],
+    ['axial-draw-key1', active?.kind === 'key' && active.slot === 1],
+  ];
+  for (const [id, pressed] of states) q(id).setAttribute('aria-pressed', pressed ? 'true' : 'false');
+}
+function initAxialCard() {
+  const card = ensureCard();
+  for (const capture of model.captures) {
+    if (card.z[capture.id] === undefined || card.z[capture.id] === '') {
+      card.z[capture.id] = capture.measurement.z_um ?? '';
+    }
+  }
+  q('axial-layer-count').textContent = model.captures.length + ' layers · segment ≤ 5';
+  renderAxialLayers();
+  renderAxialBoxList();
+  if (model.workspace?.source === AXIAL_PROOF_SOURCE && !card.regular.length &&
+      !card.keys[0] && !card.keys[1]) {
+    request(API + '/axial-proof/spec').then(fillCardFromProof).catch(() => {});
+  }
+}
+function setAxialDrawTarget(target) {
+  const card = ensureCard();
+  const same = card.drawTarget && card.drawTarget.kind === target.kind && card.drawTarget.slot === target.slot;
+  card.drawTarget = same ? null : target;
+  card.draft = null;
+  syncAxialDrawButtons();
+  if (card.drawTarget) {
+    q('axial-draw-hint').textContent = target.kind === 'regular'
+      ? 'Regular box: click the first corner, then the opposite corner on the image.'
+      : `Key location ${target.slot + 1}: click two opposite corners on the image.`;
+    q('scope').scrollIntoView({block: 'center'});
+    announce('Draw mode active — click two corners on the image.');
+  } else {
+    q('axial-draw-hint').textContent = 'Choose a draw button, then click two opposite corners on the image. The same pixel coordinates apply to every aligned layer.';
+  }
+  redraw();
+}
+function commitCardRect(target, x, y) {
+  const card = ensureCard();
+  if (!card.draft) {
+    card.draft = {corner: [x, y]};
+    q('axial-draw-hint').textContent = `First corner (${x}, ${y}) recorded — click the opposite corner.`;
+    return;
+  }
+  const [ax, ay] = card.draft.corner;
+  const x0 = Math.min(ax, x), y0 = Math.min(ay, y), x1 = Math.max(ax, x), y1 = Math.max(ay, y);
+  card.draft = null;
+  card.drawTarget = null;
+  syncAxialDrawButtons();
+  if (x1 - x0 < 5 || y1 - y0 < 5) {
+    q('axial-draw-hint').textContent = 'Box too small — click two more separated corners.';
+    return;
+  }
+  const points = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  model.cardSeq += 1;
+  if (target.kind === 'regular') {
+    const n = card.regular.length + 1;
+    card.regular.push({id: `R${n}-${model.cardSeq}`, label: `Regular box ${n} · 常规框${n}`, points});
+  } else {
+    const slot = target.slot;
+    card.keys[slot] = {
+      id: `K${slot + 1}`,
+      label: slot === 0 ? 'Key location 1 · 重点框一' : 'Key location 2 · 重点框二',
+      points,
+    };
+  }
+  renderAxialBoxList();
+  redraw();
+  q('axial-draw-hint').textContent = 'Box committed. Draw more boxes, preview, or save the axial card.';
+  announce('Check box recorded.');
+}
+function axialCardClick(x, y) {
+  const card = ensureCard();
+  if (!card.drawTarget) return;
+  commitCardRect(card.drawTarget, x, y);
+}
+function fillCardFromProof(proof) {
+  if (model.tool !== 'axial-card') {
+    q('operation').value = 'axial-card';
+    changeTool();
+  }
+  const card = ensureCard();
+  card.regular = (proof.regular_boxes || []).map((box) => ({
+    id: box.id, label: box.label || box.id, points: box.points.map((p) => [...p]),
+  }));
+  card.keys = [0, 1].map((slot) => proof.key_boxes?.[slot]
+    ? {id: proof.key_boxes[slot].id, label: proof.key_boxes[slot].label || `Key ${slot + 1}`,
+       points: proof.key_boxes[slot].points.map((p) => [...p])}
+    : null);
+  const score = proof.parameters?.regular_score ?? proof.regular_score;
+  if (score != null) q('axial-regular-score').value = score;
+  const zs = proof.z_values_um || proof.z_values;
+  if (Array.isArray(zs) && model.captures.length === zs.length) {
+    model.captures.forEach((capture, i) => { card.z[capture.id] = zs[i]; });
+  }
+  renderAxialLayers();
+  renderAxialBoxList();
+  redraw();
+}
+async function loadAxialProof() {
+  const data = await post(API + '/workspaces/demo-axial');
+  await loadIndex();
+  await switchWorkspace(data.workspace.id);
+  q('operation').value = 'axial-card';
+  changeTool();
+  fillCardFromProof(data.proof);
+  announce('Coaxial focus proof loaded: 9 Z layers, four regular boxes and two height key blocks.');
+}
+async function runAxialCard(save) {
+  if (!model.captures.length) throw Error('Open a survey containing the axial layer column.');
+  const card = ensureCard();
+  const zValues = model.captures.map((capture) => {
+    const raw = card.z[capture.id];
+    const value = raw === '' || raw === undefined || raw === null ? capture.measurement.z_um : Number(raw);
+    if (!Number.isFinite(value)) throw Error('Fill the actual Z value (µm) for every layer in the column.');
+    return value;
+  });
+  if (model.captures.length < 3) throw Error('The axial column needs at least three captured layers.');
+  if (!card.regular.length) throw Error('Circle at least one regular check box.');
+  if (!card.keys[0] || !card.keys[1]) throw Error('Circle both key height-difference locations (① and ②).');
+  const params = chosenOptions();
+  params.regular_score = Number(q('axial-regular-score').value) || 1.5;
+  params.z_values = zValues;
+  params.capture_ids = model.captures.map((capture) => capture.id);
+  params.regular_boxes = card.regular;
+  params.key_boxes = card.keys;
+  const capIds = model.captures.map((capture) => capture.id);
+  const data = await post(path('/measure'), {
+    operation: 'axial-card', captures: capIds, params, save,
+  });
+  model.result = save ? await request(API + '/results/' + data.id) : data;
+  if (save) {
+    model.list = (await request(path('/results'))).results;
+    focusFindingImage();
+  }
+  renderReport();
+  announce(save ? 'Axial card saved — recommended continuous segment recorded.' : 'Axial card preview ready.');
+}
+function axialStatusLabel(status) {
+  return {
+    verified: '✓ Peak verified · 峰唯一', peak_not_unique: '⚠ Height not unique · 高度不唯一',
+    no_common_window: '✗ No common 5×5 window · 无公共窗',
+    sharpest_at_segment_endpoint: '✗ Sharpest at segment endpoint · 最锐在段端',
+    no_qualified_peak: '✗ No qualified peak · 无合格峰',
+    insufficient_layers: '✗ Fewer than 3 layers · 层数不足',
+  }[status] || status;
+}
+function renderAxialCardSummary(finding) {
+  const report = finding.report;
+  const rec = report.recommendation || {};
+  const host = q('report-tables');
+  const wrap = el('div', null, {class: 'axial-card-summary'});
+  const strip = append(el('div', null, {class: 'axial-seg-strip'}),
+    ...(rec.layers || []).map((layer) => el('span', null, {
+      class: 'axial-seg-chip',
+      title: layer.name || '',
+      textContent: `层${layer.index + 1} · Z ${formatValue(layer.z_um)} µm`,
+    })));
+  wrap.append(append(el('p'), el('strong', null, {textContent: `Recommended segment 推荐段：layers ${rec.start_index + 1}–${rec.end_index}（${rec.length} 张连续，≤5）`})), strip);
+  if (rec.plan_height_difference?.available) {
+    const d = rec.plan_height_difference;
+    wrap.append(el('p', null, {class: 'axial-key-msg',
+      textContent: `Plan difference on the circled key boxes 计划焦高差（待定稿核准）：Z② ${formatValue(d.second_z_um)} − Z① ${formatValue(d.first_z_um)} = ${formatValue(d.delta_second_minus_first_um)} µm。`}));
+  }
+  const preserveGrid = el('div', null, {class: 'axial-preserve'});
+  for (const box of report.regular_boxes || []) {
+    const cardNode = el('div', null, {class: 'axial-preserve-card'});
+    const best = (box.layers || []).filter((l) => l.score != null)
+      .sort((a, b) => b.score - a.score)[0];
+    cardNode.append(
+      el('strong', box.box.label || box.box.id),
+      el('span', null, {class: box.readable ? 'ok' : 'bad',
+        textContent: box.readable
+          ? `已保住 · readable (score ≥ ${formatValue(box.read_score)})`
+          : `未保住 · no layer ≥ ${formatValue(box.read_score)} in segment`}),
+      el('span', null, {class: 'axial-key-msg',
+        textContent: best ? `best p60=${formatValue(best.score)} at 层${best.index + 1} (Z=${formatValue(best.z_um)}µm)` : 'no detail score'}),
+    );
+    preserveGrid.append(cardNode);
+  }
+  wrap.append(append(el('div'), el('strong', null, {textContent: 'Regular boxes 常规框'}), preserveGrid));
+  const keyGrid = el('div', null, {class: 'axial-preserve'});
+  for (const key of report.key_boxes || []) {
+    const cardNode = el('div', null, {class: 'axial-preserve-card'});
+    cardNode.append(el('strong', `${key.box.label || key.box.id} · ${key.role === 'first' ? '第一处 A' : '第二处 B'}`));
+    cardNode.append(el('span', null, {class: key.status === 'verified' ? 'ok' : 'bad',
+      textContent: axialStatusLabel(key.status)}));
+    cardNode.append(el('span', null, {class: 'axial-key-msg', textContent: key.message_zh || key.message_en || ''}));
+    if (key.peak) {
+      const t = key.peak;
+      cardNode.append(el('span', null, {class: 'axial-key-msg',
+        textContent: `三层: ${t.layers.map((l) => `层${l.index + 1}(Z=${formatValue(l.z_um)})`).join(' → ')}；p60 ${t.scores.before}/${t.scores.middle}/${t.scores.after}；公共中心 ${t.common_centers}/${t.box_centers}`}));
+    }
+    keyGrid.append(cardNode);
+  }
+  wrap.append(append(el('div'), el('strong', null, {textContent: 'Key locations 重点框'}), keyGrid));
+  if ((report.warnings || []).length) {
+    const warn = el('details', null, {class: 'table-block'});
+    warn.append(el('summary', `Warnings / 提示 (${report.warnings.length})`));
+    warn.append(statsTable(report.warnings.map((w) => ({code: w.code, location: w.location, message: w.message_zh}))));
+    wrap.append(warn);
+  }
+  host.prepend(wrap);
+}
+function showFinalizeLayer(captureId) {
+  if (!captureId) return;
+  model.showingResult = false;
+  q('image-mode').value = 'original';
+  q('image-mode').disabled = false;
+  q('view-original').hidden = true;
+  const capture = model.captures.find((row) => row.id === captureId);
+  q('image-title').textContent = 'Segment original · ' + (capture?.measurement.name || captureId.slice(0, 8));
+  q('image-meta').textContent = 'Adopted segment actual original — draw the two re-boxed locations here';
+  q('capture-image').src = API + '/captures/' + captureId + '/view.png?view=original';
+}
+function startAxialFinalize(finding) {
+  const report = finding.report;
+  const rec = report.recommendation || {};
+  const layers = (rec.layers || []).map((layer, t) => ({
+    ...layer,
+    capture_id: (report.captures?.[rec.start_index + t] || {}).id || null,
+  }));
+  model.finalize = {resultId: finding.id, boxes: [null, null], activeSlot: 0, draft: null, verdict: null, layers, layerId: null};
+  q('finalize-panel').hidden = false;
+  renderFinalizeBody();
+  const middle = layers[Math.floor(layers.length / 2)] || layers[0];
+  if (middle) showFinalizeLayer(middle.capture_id);
+  q('finalize-panel').scrollIntoView({behavior: 'smooth', block: 'start'});
+  announce('Finalization started: re-box location 1, then location 2, on the segment originals.');
+}
+function renderFinalizeBody() {
+  const f = model.finalize;
+  if (!f) return;
+  const body = q('finalize-body');
+  body.replaceChildren();
+  const layerRow = el('div', null, {class: 'finalize-layer-row'});
+  const layerLabel = label('Segment layer shown for re-boxing 定稿所用段内原照', el('select', null, {id: 'finalize-layer'}));
+  const select = layerLabel.querySelector('select');
+  for (const layer of f.layers) {
+    select.append(el('option', `层${layer.index + 1} · Z=${formatValue(layer.z_um)} µm`,
+      {value: layer.capture_id, title: layer.name || ''}));
+  }
+  if (!f.layerId) f.layerId = f.layers[Math.floor(f.layers.length / 2)]?.capture_id || f.layers[0]?.capture_id;
+  select.value = f.layerId;
+  select.addEventListener('change', () => { f.layerId = select.value; showFinalizeLayer(select.value); });
+  layerRow.append(layerLabel);
+  body.append(layerRow);
+  const slots = el('div', null, {class: 'finalize-slots'});
+  [0, 1].forEach((slot) => {
+    const cardNode = el('div', null, {class: 'finalize-slot' + (f.activeSlot === slot ? ' active' : '')});
+    const title = el('h3', slot === 0 ? '① First key location · 第一处' : '② Second key location · 第二处');
+    const state = el('p', null, {class: 'slot-state'});
+    state.textContent = f.boxes[slot]
+      ? 'Box drawn: ' + boxCoordText(f.boxes[slot].points)
+      : 'No box yet — press Draw, then click two corners on the image.';
+    const drawBtn = configButton(f.boxes[slot] ? 'Re-draw box' : 'Draw box on image', () => {
+      f.activeSlot = slot; f.draft = null; renderFinalizeBody();
+      q('scope').scrollIntoView({block: 'center'});
+      announce(`Drawing final box for location ${slot + 1}: click two opposite corners.`);
+    }, 'compact primary');
+    cardNode.append(title, state, drawBtn);
+    slots.append(cardNode);
+  });
+  body.append(slots);
+  const actions = el('div', null, {class: 'actions'});
+  const runBtn = el('button', 'Run final re-verification · 核准两个峰', {type: 'button', id: 'finalize-run', class: 'primary'});
+  runBtn.disabled = !f.boxes[0] || !f.boxes[1];
+  runBtn.addEventListener('click', () => action(runBtn, runFinalize));
+  actions.append(runBtn);
+  body.append(actions);
+  const resultHost = el('div', null, {id: 'finalize-result'});
+  body.append(resultHost);
+  if (f.verdict) renderFinalizeResult(f.verdict);
+}
+function finalizeClick(x, y) {
+  const f = model.finalize;
+  if (!f) return;
+  const slot = f.activeSlot;
+  if (!f.draft) {
+    f.draft = {corner: [x, y]};
+    announce(`First corner (${x}, ${y}) for location ${slot + 1} — click the opposite corner.`);
+    return;
+  }
+  const [ax, ay] = f.draft.corner;
+  const x0 = Math.min(ax, x), y0 = Math.min(ay, y), x1 = Math.max(ax, x), y1 = Math.max(ay, y);
+  f.draft = null;
+  if (x1 - x0 < 5 || y1 - y0 < 5) { announce('Box too small — try again with separated corners.'); return; }
+  f.boxes[slot] = {id: slot === 0 ? 'FINAL-K1' : 'FINAL-K2', points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]};
+  if (!f.boxes[1 - slot]) f.activeSlot = 1 - slot;
+  renderFinalizeBody();
+  redraw();
+  announce(`Location ${slot + 1} box recorded.`);
+}
+async function runFinalize() {
+  const f = model.finalize;
+  if (!f?.boxes[0] || !f?.boxes[1]) throw Error('Draw both re-boxed locations.');
+  const verdict = await post(API + '/results/' + f.resultId + '/axial-verify', {boxes: f.boxes});
+  f.verdict = verdict;
+  renderFinalizeResult(verdict);
+  announce(verdict.verdict === 'verified'
+    ? `Both locations verified. Second minus first focal height = ${verdict.height_difference_um} µm.`
+    : 'Final verification could not confirm both locations; see the marked missing evidence.');
+}
+function cleanLayerName(name) {
+  return String(name || '').replace(/\s*[·-]\s*Z\s*[=:]\s*[+-]?[\d.]+\s*µm.*$/i, '').trim();
+}
+function layerTripletText(triplet) {
+  return triplet.layers.map((l) => `层${l.index + 1} ${cleanLayerName(l.name)} · Z=${formatValue(l.z_um)}µm`).join(' ｜ ');
+}
+function renderFinalizeResult(verdict) {
+  const host = q('finalize-result');
+  if (!host) return;
+  host.replaceChildren();
+  const ok = verdict.verdict === 'verified';
+  const banner = el('div', null, {class: 'finalize-verdict ' + (ok ? 'ok' : 'bad')});
+  if (ok) {
+    banner.append(
+      el('strong', 'Both locations independently verified · 两处均核准'),
+      el('div', null, {class: 'delta', textContent: `ΔZ (第二处 − 第一处) = ${formatValue(verdict.height_difference_um)} µm`}),
+      el('p', null, {textContent: `First focal Z = ${formatValue(verdict.first_z_um)} µm；Second focal Z = ${formatValue(verdict.second_z_um)} µm。`}),
+    );
+    for (const [loc, title] of [['first', '第一处 A 使用的三层'], ['second', '第二处 B 使用的三层']]) {
+      const item = verdict[loc];
+      const t = item.peak;
+      banner.append(el('p', null, {textContent: `${title}: ` + layerTripletText(t)}));
+      banner.append(el('p', null, {class: 'axial-key-msg',
+        textContent: `p60 scores before/middle/after = ${t.scores.before}/${t.scores.middle}/${t.scores.after}；margins ${t.margins.middle_minus_before}/${t.margins.middle_minus_after}；common centres ${t.common_centers}/${t.box_centers} (${(t.common_fraction * 100).toFixed(1)}%)。`}));
+    }
+  } else {
+    banner.append(el('strong', 'Missing evidence · 缺证，不报告焦高差'));
+    for (const [loc, title] of [['first', '第一处'], ['second', '第二处']]) {
+      const item = verdict[loc];
+      banner.append(el('p', null, {textContent: `${title}: ${axialStatusLabel(item.status)} — ${item.message_zh || item.message_en || ''}`}));
+      if (item.triplets) {
+        banner.append(statsTable(item.triplets.map((t) => ({
+          triplet: `${t.indices.before}-${t.indices.middle}-${t.indices.after}`,
+          common: `${t.common_centers}/${t.box_centers}`,
+          fraction: t.common_fraction,
+          status: t.status,
+          peak: t.is_peak ? 'yes' : 'no',
+          scores: t.scores ? `${t.scores.before}/${t.scores.middle}/${t.scores.after}` : '—',
+        }))));
+      }
+    }
+  }
+  host.append(banner);
+}
+function cancelFinalize() {
+  model.finalize = null;
+  q('finalize-panel').hidden = true;
+  if (model.result?.id) focusFindingImage();
+  else showOriginal();
+}
+
 function renderFindings() {
   const phrase = q('search-findings').value.trim().toLowerCase();
   const rows = model.list.filter((item) => [item.title, item.operation, ...(item.report.captures || []).map((c) => c.name)]
@@ -600,6 +1108,18 @@ async function drawOrProbe(event) {
     q('pixel-reading').textContent = 'X ' + x + ' · Y ' + y + ' · ' + words +
       (data.zone ? ' · ' + data.zone : '');
     q('pin-pixel').disabled = true;
+    return;
+  }
+  if (model.finalize) {
+    finalizeClick(x, y);
+    model.pixel = {x, y};
+    redraw();
+    return;
+  }
+  if (model.tool === 'axial-card' && model.card?.drawTarget) {
+    axialCardClick(x, y);
+    model.pixel = {x, y};
+    redraw();
     return;
   }
   if (model.pickCenter) {
@@ -687,6 +1207,7 @@ function uploadDialog() {
     input('Original image', 'photo', '', {required:true, type:'file', accept:'.png,.jpg,.jpeg,.tif,.tiff,.webp'}),
     input('Independent support mask', 'support', '', {type:'file', accept:'.png,.tiff,.tif'}),
     input('Scale (µm per original pixel)', 'pitch_um', '0.8', {type:'number', step:'any', min:.01, max:100, required:true}),
+    input('Actual layer Z position (µm, optional)', 'z_um', '', {type:'number', step:'any'}),
     input('Microscope or objective', 'instrument', '', {maxlength:80}),
     dropdown('Component kind', 'specimen_kind', [['ferrule','Connector ferrule'], ['scale-target','Scale target'], ['optical-reference','Optical reference']]),
     dropdown('Capture role', 'specimen_part', [['arrival','Arrival'], ['after-cleaning','After cleaning'], ['repeat','Repeat'], ['calibration','Calibration']]),
@@ -765,6 +1286,7 @@ q('capture-image').addEventListener('error', () => {
 watch('new-survey', createDialog);
 watch('demo', (event) => startDemo(event.currentTarget));
 watch('welcome-demo', (event) => startDemo(event.currentTarget));
+watch('welcome-axial', (event) => action(event.currentTarget, loadAxialProof));
 watch('surveys', (event) => event.target.value && switchWorkspace(event.target.value), 'change');
 watch('operation', changeTool, 'change');
 watch('second-capture', shiftDefaults, 'change');
@@ -795,6 +1317,17 @@ watch('open-receive', receivingDialog);
 watch('download-report', fieldSheet);
 watch('search-findings', renderFindings, 'input');
 watch('close-dialog', () => q('dialog').close());
+watch('axial-load-proof', (event) => action(event.currentTarget, loadAxialProof));
+watch('axial-fill-proof', () => request(API + '/axial-proof/spec').then(fillCardFromProof));
+watch('axial-draw-regular', () => setAxialDrawTarget({kind: 'regular'}));
+watch('axial-draw-key0', () => setAxialDrawTarget({kind: 'key', slot: 0}));
+watch('axial-draw-key1', () => setAxialDrawTarget({kind: 'key', slot: 1}));
+watch('axial-clear-boxes', () => {
+  const card = ensureCard();
+  card.regular = []; card.keys = [null, null]; card.drawTarget = null; card.draft = null;
+  renderAxialBoxList(); redraw(); announce('Card boxes cleared.');
+});
+watch('finalize-cancel', cancelFinalize);
 
 async function initialize() {
   const data = await request(API + '/tools');

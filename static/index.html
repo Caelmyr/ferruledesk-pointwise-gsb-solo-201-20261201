@@ -31,7 +31,7 @@
     <div id="fatal" role="alert" hidden></div>
     <section id="welcome" class="welcome">
       <div class="welcome-art" aria-hidden="true"><div class="radar-face"><i></i><i></i><i></i><i></i></div><span></span></div>
-      <div><h2>Read the original microscope image</h2><p>Measure the core and surrounding rings, compare before and after a wipe, and save the evidence behind a receiving decision.</p><button type="button" class="primary" id="welcome-demo">Open the synthetic practice survey</button></div>
+      <div><h2>Read the original microscope image</h2><p>Measure the core and surrounding rings, compare before and after a wipe, and save the evidence behind a receiving decision.</p><div class="actions"><button type="button" class="primary" id="welcome-demo">Open the synthetic practice survey</button><button type="button" id="welcome-axial">Open axial focus proof · 轴向焦序校样</button></div></div>
     </section>
     <section id="bench" class="workbench" aria-label="Microscope inspection" hidden>
       <aside class="capture-panel panel">
@@ -60,6 +60,24 @@
             <button type="button" class="text-button" id="set-center">Pick center on image</button>
           </div>
           <div id="drawing-options" hidden><div class="form-caption"><strong id="draw-title"></strong><button type="button" class="text-button" id="clear-selection">Reset selection</button></div><p id="draw-hint"></p></div>
+          <div id="axial-card-panel" hidden>
+            <p class="axial-lead">轴向复量卡 · 沿光轴一列同倍率、已对正原照。填写每张实际 Z（µm），圈出常规检查框与两处重点框；卡片从整列中推荐并保存一段不超过 5 张的连续原照。</p>
+            <div class="axial-actions">
+              <button type="button" class="compact" id="axial-load-proof">Load coaxial proof · 高度纹块校样</button>
+              <button type="button" class="compact" id="axial-fill-proof">Fill canonical proof boxes</button>
+            </div>
+            <div class="form-caption"><strong>Layer Z values (µm)</strong><span id="axial-layer-count" class="muted"></span></div>
+            <div id="axial-layers" class="axial-layers"></div>
+            <div class="form-caption"><strong>Circled check boxes</strong><button type="button" class="text-button" id="axial-clear-boxes">Clear all boxes</button></div>
+            <div class="axial-box-tools">
+              <button type="button" class="axial-draw-btn" id="axial-draw-regular">＋ Draw regular box</button>
+              <button type="button" class="axial-draw-btn" id="axial-draw-key0">① Draw key location 1</button>
+              <button type="button" class="axial-draw-btn" id="axial-draw-key1">② Draw key location 2</button>
+            </div>
+            <label class="axial-score-row">Regular score threshold 常规分数<input id="axial-regular-score" type="number" value="1.5" step="any" min="0.01"></label>
+            <p id="axial-draw-hint" class="axial-hint">Choose a draw button, then click two opposite corners on the image. The same pixel coordinates apply to every aligned layer.</p>
+            <div id="axial-box-list" class="axial-box-list"></div>
+          </div>
           <details><summary>Measurement settings</summary><div id="operation-parameters"></div><label for="extra-options">Additional parameters (JSON)</label><textarea id="extra-options" rows="3" spellcheck="false" placeholder="{}"></textarea></details>
           <div class="run-actions"><button type="submit" id="save-finding" class="primary">Measure and save</button><button type="button" id="preview-finding">Preview</button></div>
         </form>
@@ -67,6 +85,10 @@
       <section id="report-panel" class="report-panel panel" hidden aria-label="Measurement result">
         <div class="panel-head"><div><p class="eyebrow" id="report-type">MEASUREMENT RESULT</p><h2 id="report-title"></h2></div><div class="actions" id="report-actions"></div></div>
         <p id="report-legend" class="report-note"></p><div id="report-statistics" class="stats"></div><div id="report-tables"></div>
+      </section>
+      <section id="finalize-panel" class="report-panel panel" hidden aria-label="Axial card final re-verification">
+        <div class="panel-head"><div><p class="eyebrow">REOPEN FINALIZATION · 重开定稿</p><h2>Re-box the two key locations on the saved segment</h2></div><div class="actions"><button type="button" class="compact" id="finalize-cancel">Back to card</button></div></div>
+        <div id="finalize-body" class="finalize-body"></div>
       </section>
     </section>
     <section id="findings" hidden class="records-view panel" aria-label="Saved findings">

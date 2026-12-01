@@ -11,6 +11,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from .camera import capture_receipt, original_details
 from .archive import create_exchange, public_check, verify_exchange
+from . import axial_card, axial_proof
 from .demo import TRAINING_LABEL, TRAINING_SOURCE, survey_frames
 from .export import capture_uploads, encoded_csv, fields_for, graphic, grid_csv
 from .frame import Scene, from_upload
@@ -127,6 +128,19 @@ def create_app(data_root=None):
         workspace = store.create_demo(TRAINING_SOURCE, TRAINING_LABEL, "Synthetic connector end face before and after cleaning", survey_frames())
         return jsonify(workspace)
 
+    @app.post("/api/workspaces/demo-axial")
+    def demo_axial():
+        workspace = store.create_demo(
+            axial_proof.PROOF_SOURCE, axial_proof.PROOF_LABEL,
+            "Coaxial Z-focus proof with texture blocks at different heights",
+            axial_proof.survey_frames(),
+        )
+        return jsonify(workspace=workspace, proof=axial_proof.proof_spec()), 201
+
+    @app.get("/api/axial-proof/spec")
+    def axial_proof_spec():
+        return jsonify(axial_proof.proof_spec())
+
     @app.get("/api/workspaces/<workspace_id>")
     def workspace_read(workspace_id):
         overview = store.find_workspace(workspace_id)
@@ -160,7 +174,7 @@ def create_app(data_root=None):
         old = store.find_capture(capture_id)
         body = payload()
         metadata = old.measurement.payload()
-        allowed = {"name", "instrument", "light_mode", "orientation", "specimen_kind", "specimen_part", "mm_per_pixel", "notes"}
+        allowed = {"name", "instrument", "light_mode", "orientation", "specimen_kind", "specimen_part", "mm_per_pixel", "notes", "z_um"}
         metadata.update({key: value for key, value in body.items() if key in allowed})
         if body.get("calibration_result"):
             proof = store.find_result(body["calibration_result"])
@@ -280,6 +294,57 @@ def create_app(data_root=None):
     @app.post("/api/results/<result_id>/reproduce")
     def evidence_reproduce(result_id):
         return jsonify(reproduce(store, store.find_result(result_id)))
+
+    @app.post("/api/results/<result_id>/axial-verify")
+    def axial_card_verify(result_id):
+        """Re-box the two key locations on a saved card's adopted segment and re-verify."""
+        result = store.find_result(result_id)
+        if result.operation != axial_card.CARD_OPERATION:
+            raise InputError("Choose a saved Axial re-measurement card finding.")
+        body = payload()
+        handles = store.verify_result_sources(result)
+        report = result.report
+        recommendation = report.get("recommendation") or {}
+        start = recommendation.get("start_index")
+        end = recommendation.get("end_index")
+        if not isinstance(start, int) or not isinstance(end, int) or not (0 <= start < end <= len(handles)):
+            raise InputError("The saved card does not record a valid adopted segment.")
+        segment_handles = handles[start:end]
+        segment_frames = [store.load_frame(handle) for handle in segment_handles]
+        segment_z = [layer["z_um"] for layer in recommendation.get("layers", [])]
+        if len(segment_z) != len(segment_handles):
+            raise InputError("The saved card segment is missing its recorded Z values.")
+        boxes = body.get("boxes")
+        if boxes is None:
+            boxes = [body.get("box_first"), body.get("box_second")]
+        if not isinstance(boxes, list) or len(boxes) != 2 or any(box is None for box in boxes):
+            raise InputError("Draw and submit exactly two re-circled key boxes.")
+        options = dict(result.params or {})
+        overrides = body.get("parameters")
+        if overrides is not None:
+            options.update(mapping(overrides, "Final verification parameters"))
+        layer_info = [
+            {
+                "index": index,
+                "z_um": segment_z[index],
+                "name": handle.measurement.name,
+                "captured_at": handle.measurement.captured_at,
+                "capture_id": handle.id,
+            }
+            for index, handle in enumerate(segment_handles)
+        ]
+        verdict = axial_card.verify_final(segment_frames, segment_z, boxes, options, layer_info)
+        verdict["result_id"] = result.id
+        verdict["workspace_id"] = result.workspace_id
+        verdict["segment"] = {
+            "start_index": start, "end_index": end, "length": end - start,
+            "layers": [
+                {"index": index, "capture_id": handle.id, "name": handle.measurement.name,
+                 "z_um": segment_z[index]}
+                for index, handle in enumerate(segment_handles)
+            ],
+        }
+        return jsonify(verdict)
 
     @app.post("/api/results/<result_id>/review")
     def evidence_review(result_id):

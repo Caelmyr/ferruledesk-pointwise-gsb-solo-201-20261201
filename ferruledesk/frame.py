@@ -18,6 +18,12 @@ DIRECTIONS = ("upright", "turn-right", "turn-down", "turn-left", "unrecorded")
 CONDITIONS = ("transmitted", "reflected", "raking", "unrecorded")
 
 
+def _optional_z(value):
+    if value is None or value == "":
+        return None
+    return value_range(value, "Actual layer Z position (µm)", -100000.0, 100000.0)
+
+
 @dataclass(frozen=True)
 class Scene:
     name: str
@@ -30,6 +36,7 @@ class Scene:
     mm_per_pixel: float
     notes: str
     synthetic: bool = False
+    z_um: float | None = None
 
     @classmethod
     def read(cls, payload, *, name=None, synthetic=False):
@@ -48,6 +55,7 @@ class Scene:
             mm_per_pixel=value_range(fields.get("mm_per_pixel", 0.001), "Scale in millimetres per pixel", 0.00001, 0.1),
             notes=text_value(fields.get("notes", ""), "Field notes", 900, required=False),
             synthetic=synthetic,
+            z_um=_optional_z(fields.get("z_um")),
         )
 
     def payload(self):
