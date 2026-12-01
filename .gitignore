@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+data/
+runtime-data/
+.env
+.venv/
+/.wheelhouse/*
+!/.wheelhouse/.keep

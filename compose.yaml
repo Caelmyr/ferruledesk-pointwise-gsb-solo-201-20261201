@@ -1,0 +1,15 @@
+name: solo204-ferruledesk
+services:
+  desk:
+    image: ferruledesk:204
+    build:
+      context: .
+    network_mode: host
+    environment:
+      FERRULEDESK_DATA: /data
+      FERRULEDESK_BIND: 127.0.0.1
+      FERRULEDESK_PORT: "29204"
+    volumes:
+      - inspection-data:/data
+volumes:
+  inspection-data:

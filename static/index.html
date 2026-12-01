@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#172824">
+  <title>FerruleDesk | End-face microscopy</title>
+  <link rel="stylesheet" href="/assets/desk.css">
+  <script type="module" src="/assets/desk.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="wordmark" href="/" aria-label="FerruleDesk home"><span class="brand-icon" aria-hidden="true"><i></i></span>FerruleDesk</a>
+    <nav id="primary-nav" aria-label="Workbench">
+      <button type="button" data-tab="bench" aria-current="page">Inspection</button>
+      <button type="button" data-tab="findings">Findings</button>
+      <button type="button" data-tab="receiving">Receiving</button>
+    </nav>
+    <button type="button" class="top-button" id="open-exchange">Evidence transfer</button>
+  </header>
+  <main>
+    <section class="workspace-heading" aria-label="Current inspection">
+      <div><p class="eyebrow" id="workspace-kind">FIBER END-FACE MICROSCOPY</p><h1 id="workspace-title">Inspect an end face</h1><p id="workspace-subtitle">Load the practice inspection or create a survey for microscope captures.</p></div>
+      <div class="actions">
+        <label class="sr-only" for="surveys">Open survey</label><select id="surveys"><option value="">Open survey</option></select>
+        <button type="button" id="new-survey">New survey</button>
+        <button type="button" id="demo" class="primary">Load practice inspection</button>
+      </div>
+    </section>
+    <p id="status" role="status" class="sr-only"></p>
+    <div id="fatal" role="alert" hidden></div>
+    <section id="welcome" class="welcome">
+      <div class="welcome-art" aria-hidden="true"><div class="radar-face"><i></i><i></i><i></i><i></i></div><span></span></div>
+      <div><h2>Read the original microscope image</h2><p>Measure the core and surrounding rings, compare before and after a wipe, and save the evidence behind a receiving decision.</p><button type="button" class="primary" id="welcome-demo">Open the synthetic practice survey</button></div>
+    </section>
+    <section id="bench" class="workbench" aria-label="Microscope inspection" hidden>
+      <aside class="capture-panel panel">
+        <div class="panel-head"><h2>Captures</h2><button id="open-upload" type="button" class="compact" aria-label="Upload capture">+ Upload</button></div>
+        <div id="captures" class="capture-list"></div>
+        <div class="capture-foot"><button id="batch-intake" type="button" class="text-button">Import capture batch</button></div>
+      </aside>
+      <section class="viewer-panel panel" aria-label="Microscope image">
+        <div class="viewer-head"><div><h2 id="image-title">Original image</h2><p id="image-meta"></p></div><div class="actions frame-options"><label class="sr-only" for="image-mode">Image layer</label><select id="image-mode"><option value="original">Original image</option><option value="luminance">Luminance</option><option value="support">Measured support</option></select><button id="view-original" type="button" hidden>Back to original</button></div></div>
+        <div class="scope" id="scope">
+          <div id="image-stage"><img id="capture-image" alt="Selected microscope capture" draggable="false"><canvas id="view-overlay" aria-hidden="true"></canvas></div>
+          <p id="scope-empty" hidden>Upload a microscope image to begin.</p>
+        </div>
+        <div class="image-footer"><span id="pixel-reading">Select the image to read a source pixel.</span><span id="scale-bar"></span></div>
+        <div class="source-actions"><button type="button" class="text-button" id="source-files">Original files</button><button type="button" class="text-button" id="pin-pixel" disabled>Pin reading</button><button type="button" class="text-button" id="saved-probes">Saved spots</button><span id="geometry-hint" class="muted"></span></div>
+      </section>
+      <aside class="control-panel panel">
+        <div class="panel-head"><h2>Measurement</h2></div>
+        <form id="measure-form">
+          <label for="operation">Measurement tool</label><select id="operation" required></select>
+          <div id="pair-options" hidden><label for="second-capture">Comparison capture</label><select id="second-capture"></select><div class="form-row"><label>Move second X (px)<input id="shift-x" type="number" value="0" step="any"></label><label>Move second Y (px)<input id="shift-y" type="number" value="0" step="any"></label></div></div>
+          <div class="geometry-control" id="face-options">
+            <div class="form-caption"><strong>End-face guides</strong><label class="inline"><input id="show-rings" type="checkbox" checked> Show</label></div>
+            <div class="form-row"><label>Center X (px)<input id="center-x" type="number" step="any"></label><label>Center Y (px)<input id="center-y" type="number" step="any"></label></div>
+            <div class="form-row radii"><label>Core (µm)<input id="radius-1" type="number" min=".001" step="any"></label><label>Cladding (µm)<input id="radius-2" type="number" min=".001" step="any"></label><label>Contact (µm)<input id="radius-3" type="number" min=".001" step="any"></label><label>Ferrule (µm)<input id="radius-4" type="number" min=".001" step="any"></label></div>
+            <button type="button" class="text-button" id="set-center">Pick center on image</button>
+          </div>
+          <div id="drawing-options" hidden><div class="form-caption"><strong id="draw-title"></strong><button type="button" class="text-button" id="clear-selection">Reset selection</button></div><p id="draw-hint"></p></div>
+          <details><summary>Measurement settings</summary><div id="operation-parameters"></div><label for="extra-options">Additional parameters (JSON)</label><textarea id="extra-options" rows="3" spellcheck="false" placeholder="{}"></textarea></details>
+          <div class="run-actions"><button type="submit" id="save-finding" class="primary">Measure and save</button><button type="button" id="preview-finding">Preview</button></div>
+        </form>
+      </aside>
+      <section id="report-panel" class="report-panel panel" hidden aria-label="Measurement result">
+        <div class="panel-head"><div><p class="eyebrow" id="report-type">MEASUREMENT RESULT</p><h2 id="report-title"></h2></div><div class="actions" id="report-actions"></div></div>
+        <p id="report-legend" class="report-note"></p><div id="report-statistics" class="stats"></div><div id="report-tables"></div>
+      </section>
+    </section>
+    <section id="findings" hidden class="records-view panel" aria-label="Saved findings">
+      <div class="panel-head"><div><p class="eyebrow">INSPECTION RECORD</p><h2>Saved findings</h2></div><div class="actions"><label class="sr-only" for="search-findings">Search findings</label><input id="search-findings" placeholder="Search findings"><button id="download-report" type="button">Field sheet PDF</button></div></div>
+      <div id="findings-list"></div>
+    </section>
+    <section id="receiving" hidden class="records-view panel" aria-label="Optical receiving">
+      <div class="panel-head"><div><p class="eyebrow">OPTICAL RECEIVING</p><h2>Receiving log</h2></div><button type="button" id="open-receive" class="primary">Record disposition</button></div>
+      <div id="receipt-list"></div>
+    </section>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form">
+      <div class="dialog-heading"><h2 id="dialog-title"></h2><button type="button" id="close-dialog" class="compact" aria-label="Close dialog">Close</button></div>
+      <div id="dialog-content"></div>
+      <p class="error" id="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions" id="dialog-actions"></div>
+    </form>
+  </dialog>
+  <noscript>This local microscope workbench needs JavaScript.</noscript>
+</body>
+</html>
